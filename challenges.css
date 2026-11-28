@@ -222,7 +222,7 @@
 
 /* Challenge hub: practical, scannable and visually aligned with the student
    dashboard rather than a decorative event or game landing page. */
-.challenge-workspace { width:100%; max-width:none; padding:26px clamp(22px,3.4vw,52px) 54px; background:#f7f8f7; }
+.challenge-workspace { width:100%; max-width:none; padding:26px clamp(22px,3.4vw,52px) 54px; background:transparent; }
 .duel-page-head { align-items:center; margin:0 0 14px; padding:23px 26px; border:1px solid #dce5dd; border-radius:13px; background:#fff; }
 .duel-page-head .eyebrow { color:#0B4A2B; }
 .duel-page-head h1 { margin:8px 0 9px; color:#192b20; font:700 clamp(29px,3vw,39px)/1.15 var(--sans); letter-spacing:-.035em; }

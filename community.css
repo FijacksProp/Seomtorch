@@ -279,7 +279,7 @@
   width: 100%;
   max-width: none;
   padding: 26px clamp(22px,3.4vw,52px) 54px;
-  background: #f7f8f7;
+  background: transparent;
 }
 .circle-page-head {
   padding: 23px 26px;
