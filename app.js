@@ -124,7 +124,7 @@ function renderSkeleton(variant = "list", label = "Loading content") {
   } else {
     body = Array.from({ length: 4 }, () => row(true)).join("");
   }
-  return `<div class="sk-screen" role="status" aria-live="polite" aria-busy="true" aria-label="${escapeHtml(label)}">${body}</div>`;
+  return `<div class="sk-screen ${variant === "uni-courses" ? "sk-screen-uni-courses" : ""}" role="status" aria-live="polite" aria-busy="true" aria-label="${escapeHtml(label)}">${body}</div>`;
 }
 
 let db;
@@ -4716,7 +4716,14 @@ async function renderUniDepartments() {
     return;
   }
   uniDepartments = data.departments;
-  const cards = data.departments.map(dept => `<button class="uni-dept-card" data-uni-dept="${dept.id}" style="--dept-color:${dept.color};--dept-accent:${dept.accentColor}"><span class="uni-dept-icon">${getDeptIconSvg(dept.id)}</span><div class="uni-dept-info"><h3>${escapeHtml(dept.name)}</h3><p>${escapeHtml(dept.tagline)}</p></div><span class="uni-dept-levels">${dept.levels.length} level${dept.levels.length > 1 ? "s" : ""} available</span><span class="row-arrow" aria-hidden="true">→</span></button>`).join("");
+  const cards = data.departments.map(dept => {
+    const prefixes = ({ anatomy: ["ANA"], physiology: ["PIO"], biochemistry: ["BCH", "BIOC"], pharmacology: ["PHA", "PHM"] })[dept.id] || [];
+    const departmentTests = completedTests.filter(test => test.isUniversity && prefixes.some(prefix => String(test.subject || test.focus || "").toUpperCase().includes(prefix)));
+    const departmentScore = departmentTests.length
+      ? Math.round(departmentTests.reduce((sum, test) => sum + (Number(test.score) || 0), 0) / departmentTests.length)
+      : null;
+    return `<button class="uni-dept-card" data-uni-dept="${dept.id}" style="--dept-color:${dept.color};--dept-accent:${dept.accentColor}"><span class="uni-dept-icon">${getDeptIconSvg(dept.id)}</span><div class="uni-dept-info"><h3>${escapeHtml(dept.name)}</h3><p>${escapeHtml(dept.tagline)}</p></div><span class="uni-dept-meta"><span class="uni-dept-levels">${dept.levels.length} level${dept.levels.length === 1 ? "" : "s"} available</span><span class="uni-dept-score">${departmentScore === null ? "No score yet" : `${departmentScore}% score`}</span><span class="row-arrow" aria-hidden="true">→</span></span></button>`;
+  }).join("");
 
   const breadcrumbs = [{ label: "University" }];
   app.innerHTML = uniShell(`<header class="uni-catalog-heading"><p class="uni-catalog-kicker">Your course library</p><h1>Explore your departments.</h1><p>Choose a study area to browse available levels, courses, materials, and practice.</p></header><div class="uni-dept-list">${cards}</div>`, breadcrumbs);
@@ -4798,7 +4805,7 @@ async function renderUniCourses() {
     return;
   }
 
-  const courseCards = data.courses.map(course => `<button class="uni-course-card" data-uni-course="${course.id}"><div class="uni-course-code">${escapeHtml(course.code)}</div><div class="uni-course-info"><h3>${escapeHtml(course.title)}</h3><p>${escapeHtml(course.description)}</p></div><span class="row-arrow" aria-hidden="true">→</span></button>`).join("");
+  const courseCards = data.courses.map(course => `<button class="uni-course-card" data-uni-course="${course.id}"><span class="uni-course-code">${escapeHtml(course.code)}</span><span class="uni-course-info"><strong>${escapeHtml(course.title)}</strong><span>${escapeHtml(course.description)}</span></span><span class="uni-course-open" aria-hidden="true">Open course <span>→</span></span></button>`).join("");
 
   const breadcrumbs = [
     { label: "University", action: () => { uniRoute = "departments"; uniDeptId = null; uniLevel = null; } },
