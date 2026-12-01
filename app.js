@@ -1184,6 +1184,31 @@ window.addEventListener("popstate", () => {
   if (!authToken || !currentUser || !profile) render();
 });
 
+function renderStreakFlameSvg(idPrefix, extraClass = "") {
+  return `<svg class="streak-flame-svg ${extraClass}" viewBox="0 0 24 26" aria-hidden="true">
+    <defs>
+      <linearGradient id="${idPrefix}-flame-outer" x1="12" y1="24" x2="12" y2="2" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#dc2626"/>
+        <stop offset="48%" stop-color="#ea580c"/>
+        <stop offset="100%" stop-color="#f59e0b"/>
+      </linearGradient>
+      <linearGradient id="${idPrefix}-flame-mid" x1="12" y1="23" x2="12" y2="7" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#f59e0b"/>
+        <stop offset="60%" stop-color="#fbbf24"/>
+        <stop offset="100%" stop-color="#fde047"/>
+      </linearGradient>
+      <linearGradient id="${idPrefix}-flame-core" x1="12" y1="22" x2="12" y2="13" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#fde047"/>
+        <stop offset="100%" stop-color="#fffbeb"/>
+      </linearGradient>
+    </defs>
+    <circle class="flame-spark" cx="13.5" cy="4.2" r="0.95" fill="#fbbf24"/>
+    <path class="flame-outer" fill="url(#${idPrefix}-flame-outer)" d="M12.4 1.8c.8 2.9 3.6 5.1 5.2 8 1.5 2.5 2.1 5 1.4 7.6-.8 3.2-3.5 5.6-7 5.6-3.9 0-6.7-2.6-7.2-6.3-.4-2.8.7-5.5 2.1-8 .3 1.4 1.1 2.3 2.1 2.8-.5-2.6.9-5.3 2.6-7.5.4-.6.6-1.4.8-2.2Z"/>
+    <path class="flame-mid" fill="url(#${idPrefix}-flame-mid)" d="M12.2 6.8c.7 2.1 2.6 3.7 3.6 5.9.9 1.9 1.1 3.8.4 5.6-.7 2-2.4 3.3-4.4 3.3-2.4 0-4.2-1.7-4.5-4-.2-1.7.4-3.5 1.4-5 .3.9.8 1.5 1.5 1.8-.3-1.8.6-3.7 1.6-5.4.2-.7.3-1.4.4-2.2Z"/>
+    <path class="flame-core" fill="url(#${idPrefix}-flame-core)" d="M12.1 13.4c.5 1.2 1.6 2.1 2.1 3.3.5 1.1.4 2.3-.2 3.2-.5.9-1.4 1.4-2.4 1.4-1.3 0-2.3-.9-2.4-2.2-.1-1 .3-2 .9-2.9.2.5.5.8.9 1-.1-1 .4-2 .9-2.9.1-.3.2-.6.2-.9Z"/>
+  </svg>`;
+}
+
 function shell(content) {
   const xp = xpState();
   const testStats = profile.tests || { tests_taken: 0, average_score: 0 };
@@ -1221,7 +1246,7 @@ function shell(content) {
       <div class="sidebar-foot">
         ${route !== "profile" ? '<button type="button" class="sidebar-feedback-link" data-open-feedback>Send feedback <span aria-hidden="true">↗</span></button>' : ""}
         <div class="streak-panel">
-          <svg class="streak-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.2 2.5c.5 3.2-.8 4.7-2.1 6.1-1.1 1.2-2.1 2.3-1.7 4.3-1.3-.7-2-2-1.9-3.7C5.3 11 4 13.5 4.3 16.1 4.7 19.6 7.6 22 11.2 22c4.8 0 8-3.1 8-7.7 0-4.1-2.5-8.3-6-11.8Z"/><path d="M12 19.2c-1.7 0-2.9-1.1-3-2.7-.1-1.2.5-2.3 1.5-3.2.1 1 .6 1.5 1.1 1.8-.2-1.7.7-2.7 1.6-3.7 1.2 1.5 1.8 3.1 1.7 4.6-.1 1.9-1.2 3.2-2.9 3.2Z"/></svg>
+          ${renderStreakFlameSvg("desk", "streak-icon")}
           <div><span>Current streak</span><strong>${profile.rhythm || 0}<small> day${profile.rhythm === 1 ? "" : "s"}</small></strong></div>
         </div>
         <div class="xp-panel">
@@ -1247,9 +1272,13 @@ function shell(content) {
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
               <span>${testStats.tests_taken || 0} tests</span>
             </div>
-            <div class="top-badge-pill" title="Average test score">
+            <div class="top-badge-pill top-score-pill" title="Average test score">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
               <span>${testStats.average_score}% score</span>
+            </div>
+            <div class="top-badge-pill top-streak-pill" title="Daily study streak">
+              ${renderStreakFlameSvg("mob", "top-streak-flame")}
+              <span>${profile.rhythm || 0} day${(profile.rhythm || 0) === 1 ? "" : "s"}</span>
             </div>
             <div class="top-badge-pill top-xp-level-pill" title="Level ${xp.level} · ${xp.remaining} XP to next level">
               <span>Level ${xp.level} · ${xp.xp} XP</span>
