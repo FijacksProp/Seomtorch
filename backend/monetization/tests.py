@@ -33,9 +33,8 @@ class MonetizationTests(APITestCase):
     def test_registration_window_and_configurable_default_prices_are_published(self):
         response = self.client.get("/api/subscriptions/config/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["semester_price"], 3000)
-        self.assertEqual(response.data["all_access_price"], 3000)
-        self.assertEqual(response.data["single_course_price"], 1500)
+        self.assertEqual(response.data["monthly_price"], 850)
+        self.assertEqual(response.data["quarterly_price"], 2500)
         self.assertEqual(response.data["limited_access_days"], 14)
         access = response.data["user_access"]
         self.assertTrue(access["limited_access_active"])
@@ -58,31 +57,50 @@ class MonetizationTests(APITestCase):
         )
         self.assertFalse(CourseAccess.get_user_access_summary(aspirant)["limited_access_active"])
 
-    def test_trial_route_is_retired_and_single_course_checkout_is_available(self):
+    def test_trial_route_is_retired_and_monthly_quarterly_checkout_available(self):
         trial = self.client.post("/api/subscriptions/start-trial/")
         self.assertEqual(trial.status_code, status.HTTP_404_NOT_FOUND)
-        single = self.client.post("/api/subscriptions/initialize/", {
+        monthly = self.client.post("/api/subscriptions/initialize/", {
+            "access_type": "monthly",
+        }, format="json")
+        self.assertEqual(monthly.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(monthly.data["amount"], 850)
+        quarterly = self.client.post("/api/subscriptions/initialize/", {
+            "access_type": "quarterly",
+        }, format="json")
+        self.assertEqual(quarterly.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(quarterly.data["amount"], 2500)
+        legacy_single = self.client.post("/api/subscriptions/initialize/", {
             "access_type": "single_course", "course_code": "ANA 201",
         }, format="json")
-        self.assertEqual(single.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(single.data["amount"], 1500)
+        self.assertEqual(legacy_single.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertFalse(CourseAccess.objects.filter(user=self.user).exists())
 
-    def test_all_course_payment_uses_configured_price_and_unlocks_every_course(self):
-        init = self.client.post("/api/subscriptions/initialize/", {"access_type": "all_access"}, format="json")
+    @override_settings(TESTING=True)
+    def test_monthly_and_quarterly_payments_unlock_and_stack_onto_existing_access(self):
+        # Existing grandfathered semester pass remains active and stacks on renewal
+        legacy_expiry = timezone.now() + timedelta(days=45)
+        CourseAccess.objects.create(
+            user=self.user, access_type=CourseAccess.AccessType.ALL_ACCESS,
+            course_code="all", expires_at=legacy_expiry, granted_by=CourseAccess.GrantedBy.PAYMENT,
+            reference="legacy_semester_pass",
+        )
+        init = self.client.post("/api/subscriptions/initialize/", {"access_type": "monthly"}, format="json")
         self.assertEqual(init.status_code, status.HTTP_201_CREATED, init.data)
-        self.assertEqual(init.data["amount"], 3000)
+        self.assertEqual(init.data["amount"], 850)
         verified = self.client.post("/api/subscriptions/verify/", {"reference": init.data["reference"]}, format="json")
         self.assertEqual(verified.status_code, status.HTTP_200_OK, verified.data)
         self.assertTrue(verified.data["user_access"]["has_all_access"])
+        stacked_grant = CourseAccess.objects.get(reference=init.data["reference"])
+        self.assertAlmostEqual((stacked_grant.expires_at - legacy_expiry).total_seconds(), 30 * 86400, delta=5)
         for course_code in ("ANA 201", "ANA 203", "PIO 201"):
             self.assertTrue(CourseAccess.user_has_course_access(self.user, course_code))
 
     def test_unknown_discount_codes_are_rejected(self):
-        validate = self.client.post("/api/subscriptions/validate-code/", {"code": "OLD", "access_type": "all_access"}, format="json")
+        validate = self.client.post("/api/subscriptions/validate-code/", {"code": "OLD", "access_type": "monthly"}, format="json")
         self.assertEqual(validate.status_code, status.HTTP_404_NOT_FOUND)
         init = self.client.post("/api/subscriptions/initialize/", {
-            "access_type": "all_access", "discount_code": "OLD",
+            "access_type": "monthly", "discount_code": "OLD",
         }, format="json")
         self.assertEqual(init.status_code, status.HTTP_404_NOT_FOUND)
         self.assertFalse(PaymentTransaction.objects.exists())
@@ -142,13 +160,13 @@ class MonetizationTests(APITestCase):
         self.assertTrue(physiology_sample.issubset(set(physiology_ids)))
 
     @override_settings(PAYSTACK_SECRET_KEY="webhook-test-secret")
-    def test_webhook_accepts_verified_single_course_amount_and_rejects_bad_signature(self):
+    def test_webhook_accepts_verified_quarterly_amount_and_rejects_bad_signature(self):
         tx = PaymentTransaction.objects.create(
-            reference="seom_webhook_security_test", user=self.user, amount=1500,
-            access_type=PaymentTransaction.AccessType.SINGLE_COURSE, course_code="ANA 201",
+            reference="seom_webhook_security_test", user=self.user, amount=2500,
+            access_type=PaymentTransaction.AccessType.QUARTERLY, course_code="all",
         )
         event = {"event": "charge.success", "data": {
-            "status": "success", "reference": tx.reference, "amount": 150000,
+            "status": "success", "reference": tx.reference, "amount": 250000,
             "currency": "NGN", "customer": {"email": self.user.email},
         }}
         body = json.dumps(event, separators=(",", ":"))
@@ -166,56 +184,72 @@ class MonetizationTests(APITestCase):
         )
         self.assertEqual(accepted.status_code, status.HTTP_200_OK)
         grant = CourseAccess.objects.get(reference=tx.reference)
-        self.assertEqual(grant.access_type, CourseAccess.AccessType.SINGLE_COURSE)
-        self.assertEqual(grant.course_code, "ANA 201")
+        self.assertEqual(grant.access_type, CourseAccess.AccessType.ALL_ACCESS)
+        self.assertAlmostEqual((grant.expires_at - grant.starts_at).total_seconds(), 90 * 86400, delta=5)
 
-    def test_discount_validation_is_plan_scoped_and_never_free(self):
+    def test_discount_validation_supports_percentage_and_plan_scoped_codes(self):
+        pct_code = DiscountCode.objects.create(
+            code="ALL20", label="20% Cohort", target_plan=DiscountCode.PlanType.ALL_PLANS,
+            discount_percent=20,
+        )
+        m_res = self.client.post("/api/subscriptions/validate-code/", {
+            "code": pct_code.code, "access_type": "monthly",
+        }, format="json")
+        self.assertEqual(m_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(m_res.data["amount"], 680)
+        q_res = self.client.post("/api/subscriptions/validate-code/", {
+            "code": pct_code.code, "access_type": "quarterly",
+        }, format="json")
+        self.assertEqual(q_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(q_res.data["amount"], 2000)
+
         code = DiscountCode.objects.create(
-            code="CAMPUS", label="Campus group", target_plan=DiscountCode.PlanType.SINGLE_COURSE,
-            discounted_price=1000,
+            code="CAMPUS", label="Campus group", target_plan=DiscountCode.PlanType.QUARTERLY,
+            discounted_price=2100,
         )
         valid = self.client.post("/api/subscriptions/validate-code/", {
-            "code": code.code, "access_type": "single_course", "course_code": self.course.code,
+            "code": code.code, "access_type": "quarterly",
         }, format="json")
         self.assertEqual(valid.status_code, status.HTTP_200_OK)
-        self.assertEqual(valid.data["amount"], 1000)
+        self.assertEqual(valid.data["amount"], 2100)
         wrong_plan = self.client.post("/api/subscriptions/validate-code/", {
-            "code": code.code, "access_type": "all_access",
+            "code": code.code, "access_type": "monthly",
         }, format="json")
         self.assertEqual(wrong_plan.status_code, status.HTTP_400_BAD_REQUEST)
 
         code.discounted_price = 0
         code.save(update_fields=("discounted_price",))
         free = self.client.post("/api/subscriptions/validate-code/", {
-            "code": code.code, "access_type": "single_course", "course_code": self.course.code,
+            "code": code.code, "access_type": "quarterly",
         }, format="json")
         self.assertEqual(free.status_code, status.HTTP_400_BAD_REQUEST)
-        code.discounted_price = 1000
+        code.discounted_price = 2100
         code.times_used = 1
         code.max_uses = 1
         code.save(update_fields=("discounted_price", "times_used", "max_uses"))
         exhausted = self.client.post("/api/subscriptions/validate-code/", {
-            "code": code.code, "access_type": "single_course", "course_code": self.course.code,
+            "code": code.code, "access_type": "quarterly",
         }, format="json")
         self.assertEqual(exhausted.status_code, status.HTTP_400_BAD_REQUEST)
 
     @override_settings(TESTING=True)
     def test_confirmed_partner_code_attributes_once_and_pending_amount_stays_fixed(self):
-        organization = PartnerOrganization.objects.create(name="North Institute", slug="north-institute")
+        organization = PartnerOrganization.objects.create(name="North Institute", slug="north-institute", commission_percent=20)
         code = DiscountCode.objects.create(
-            code="NORTH", label="North cohort", target_plan=DiscountCode.PlanType.ALL_ACCESS,
-            discounted_price=2500, partner_organization=organization,
+            code="NORTH", label="North cohort", target_plan=DiscountCode.PlanType.QUARTERLY,
+            discounted_price=2100, partner_organization=organization,
         )
         initialized = self.client.post("/api/subscriptions/initialize/", {
-            "access_type": "all_access", "discount_code": code.code,
+            "access_type": "quarterly", "discount_code": code.code,
         }, format="json")
         self.assertEqual(initialized.status_code, status.HTTP_201_CREATED, initialized.data)
-        self.assertEqual(initialized.data["amount"], 2500)
+        self.assertEqual(initialized.data["amount"], 2100)
         self.assertFalse(PartnerStudentMembership.objects.filter(user=self.user).exists())
-        self.config.all_access_price = 5000
-        self.config.save(update_fields=("all_access_price",))
+        self.config.quarterly_price = 3200
+        self.config.save(update_fields=("quarterly_price",))
         transaction = PaymentTransaction.objects.get(reference=initialized.data["reference"])
-        self.assertEqual(transaction.amount, 2500)
+        self.assertEqual(transaction.amount, 2100)
+        self.assertEqual(transaction.partner_commission_amount, 420)
 
         verified = self.client.post("/api/subscriptions/verify/", {"reference": transaction.reference}, format="json")
         self.assertEqual(verified.status_code, status.HTTP_200_OK, verified.data)
@@ -229,36 +263,33 @@ class MonetizationTests(APITestCase):
         self.assertEqual(code.times_used, 1)
 
     @override_settings(TESTING=True)
-    def test_affiliate_commission_is_snapshotted_per_successful_payment(self):
+    def test_affiliate_percentage_commission_is_snapshotted_per_successful_payment(self):
         organization = PartnerOrganization.objects.create(
-            name="Affiliate Campus", slug="affiliate-campus", commission_amount=400,
+            name="Affiliate Campus", slug="affiliate-campus", commission_percent=20,
         )
         PartnerStudentMembership.objects.create(
             user=self.user, organization=organization,
             attribution_source=PartnerStudentMembership.AttributionSource.AFFILIATE_LINK,
         )
-        first = self.client.post("/api/subscriptions/initialize/", {"access_type": "all_access"}, format="json")
+        first = self.client.post("/api/subscriptions/initialize/", {"access_type": "monthly"}, format="json")
         self.assertEqual(first.status_code, status.HTTP_201_CREATED, first.data)
         first_tx = PaymentTransaction.objects.get(reference=first.data["reference"])
         self.assertEqual(first_tx.partner_organization, organization)
-        self.assertEqual(first_tx.partner_commission_amount, 400)
+        self.assertEqual(first_tx.partner_commission_amount, 170)
         self.assertEqual(first_tx.partner_attribution_source, PartnerStudentMembership.AttributionSource.AFFILIATE_LINK)
 
-        organization.commission_amount = 650
-        organization.save(update_fields=("commission_amount",))
+        organization.commission_percent = 25
+        organization.save(update_fields=("commission_percent",))
         first_tx.refresh_from_db()
-        self.assertEqual(first_tx.partner_commission_amount, 400)
+        self.assertEqual(first_tx.partner_commission_amount, 170)
 
-        second_course = Subject.objects.create(
-            slug="pio-201-affiliate", name="Physiology", code="PIO 201", track=Subject.Track.UNIVERSITY,
-        )
         second = self.client.post("/api/subscriptions/initialize/", {
-            "access_type": "single_course", "course_code": second_course.code,
+            "access_type": "quarterly",
         }, format="json")
         self.assertEqual(second.status_code, status.HTTP_201_CREATED, second.data)
         second_tx = PaymentTransaction.objects.get(reference=second.data["reference"])
         self.assertEqual(second_tx.partner_organization, organization)
-        self.assertEqual(second_tx.partner_commission_amount, 650)
+        self.assertEqual(second_tx.partner_commission_amount, 625)
 
         self.assertEqual(self.client.post("/api/subscriptions/verify/", {"reference": first_tx.reference}, format="json").status_code, status.HTTP_200_OK)
         self.assertEqual(self.client.post("/api/subscriptions/verify/", {"reference": second_tx.reference}, format="json").status_code, status.HTTP_200_OK)
@@ -266,19 +297,19 @@ class MonetizationTests(APITestCase):
         second_tx.refresh_from_db()
         self.assertEqual(first_tx.status, PaymentTransaction.Status.SUCCESS)
         self.assertEqual(second_tx.status, PaymentTransaction.Status.SUCCESS)
-        self.assertEqual(first_tx.partner_commission_amount + second_tx.partner_commission_amount, 1050)
+        self.assertEqual(first_tx.partner_commission_amount + second_tx.partner_commission_amount, 795)
         self.assertEqual(PartnerStudentMembership.objects.filter(user=self.user).count(), 1)
 
     def test_staff_monthly_report_totals_and_exports_partner_payment_ledger(self):
         from django.test import Client
 
         organization = PartnerOrganization.objects.create(
-            name="Report Campus", slug="report-campus", commission_amount=400,
+            name="Report Campus", slug="report-campus", commission_percent=20,
         )
         transaction = PaymentTransaction.objects.create(
-            reference="seom_partner_report_row", user=self.user, amount=3000,
-            status=PaymentTransaction.Status.SUCCESS, access_type=PaymentTransaction.AccessType.ALL_ACCESS,
-            partner_organization=organization, partner_commission_amount=400,
+            reference="seom_partner_report_row", user=self.user, amount=2500,
+            status=PaymentTransaction.Status.SUCCESS, access_type=PaymentTransaction.AccessType.QUARTERLY,
+            partner_organization=organization, partner_commission_amount=500,
             paid_at=timezone.now(),
         )
         staff = User.objects.create_superuser(email="partner-report-staff@example.com", username="reportstaff", password="StrongPass2026!")
@@ -287,10 +318,10 @@ class MonetizationTests(APITestCase):
         overview = client.get("/monitor/partners/")
         self.assertEqual(overview.status_code, 200)
         self.assertContains(overview, "https://seomtorch.vercel.app/register?partner=report-campus")
-        updated = client.post(f"/monitor/partners/{organization.pk}/commission/", {"commission_amount": "600"})
+        updated = client.post(f"/monitor/partners/{organization.pk}/commission/", {"commission_percent": "25"})
         self.assertEqual(updated.status_code, 302)
         organization.refresh_from_db()
-        self.assertEqual(organization.commission_amount, 600)
+        self.assertEqual(float(organization.commission_percent), 25.0)
         monetization_page = client.get("/monitor/monetization/")
         self.assertEqual(monetization_page.status_code, 200)
         self.assertContains(monetization_page, "Seomtorch net revenue")
@@ -299,9 +330,9 @@ class MonetizationTests(APITestCase):
         query = f"?organization={organization.pk}&year={now.year}&month={now.month}"
         page = client.get(f"/monitor/partners/reports/{query}")
         self.assertEqual(page.status_code, 200)
-        self.assertContains(page, "₦3,000")
-        self.assertContains(page, "₦400")
-        self.assertContains(page, "₦2,600")
+        self.assertContains(page, "₦2,500")
+        self.assertContains(page, "₦500")
+        self.assertContains(page, "₦2,000")
         csv_response = client.get(f"/monitor/partners/reports/{query}&export=csv")
         self.assertEqual(csv_response.status_code, 200)
         self.assertIn(transaction.reference, csv_response.content.decode())
@@ -311,11 +342,11 @@ class MonetizationTests(APITestCase):
         two = PartnerOrganization.objects.create(name="East College", slug="east-college")
         PartnerStudentMembership.objects.create(user=self.user, organization=one)
         code = DiscountCode.objects.create(
-            code="EAST", label="East cohort", target_plan=DiscountCode.PlanType.ALL_ACCESS,
-            discounted_price=2500, partner_organization=two,
+            code="EAST", label="East cohort", target_plan=DiscountCode.PlanType.ALL_PLANS,
+            discount_percent=15, partner_organization=two,
         )
         validate = self.client.post("/api/subscriptions/validate-code/", {
-            "code": code.code, "access_type": "all_access",
+            "code": code.code, "access_type": "monthly",
         }, format="json")
         self.assertEqual(validate.status_code, status.HTTP_409_CONFLICT)
 

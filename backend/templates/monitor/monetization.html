@@ -7,7 +7,7 @@
   <div>
     <p class="kicker">University plans &amp; access</p>
     <h1>Access policy</h1>
-    <p>University students get a 20% question-and-notes preview for {{ plan_config.limited_access_days }} days, then retain a 5% sample. Configure single-course and all-course prices below. Access changes never remove learning records.</p>
+    <p>University students get a 20% question-and-notes preview for {{ plan_config.limited_access_days }} days, then retain a 5% sample. Configure Monthly (30-day) and 3-Month (90-day) full-access plan prices below. Access changes never remove learning records.</p>
   </div>
   <a href="{% url 'monitor:dashboard' %}" class="btn-outline">← Back to Overview</a>
 </div>
@@ -24,14 +24,15 @@
 
 <section class="control-section">
   <div class="control-section-head"><div><p class="kicker">Promotions &amp; institute cohorts</p><h2>Discount codes</h2></div><a class="btn-outline" href="{% url 'monitor:partners' %}">Manage partner institutes · {{ partner_count }}</a></div>
-  <p>Create a fixed final checkout price for one plan. Partner affiliate links attribute university students at registration; discount codes remain a separate checkout offer and can also attribute a student after a successful purchase.</p>
+  <p>Create a percentage discount (works across both Monthly and 3-Month plans) or a fixed final checkout price for a specific plan. Partner affiliate links attribute university students at registration; discount codes remain a separate checkout offer and can also attribute a student after a successful purchase.</p>
   <form method="post" action="{% url 'monitor:create-discount-code' %}">
     {% csrf_token %}
     <div class="form-grid-3">
       <div class="form-group"><label>Code</label><input type="text" name="code" maxlength="40" required placeholder="e.g. CAMPUS2026"></div>
       <div class="form-group"><label>Internal label</label><input type="text" name="label" maxlength="120" required placeholder="Cohort or campaign"></div>
-      <div class="form-group"><label>Applies to</label><select name="target_plan" required><option value="all_access">All university courses</option><option value="single_course">One university course</option></select></div>
-      <div class="form-group"><label>Final price (₦)</label><input type="number" name="discounted_price" min="1" step="1" required><small class="hint">Must be lower than the selected plan price; zero-price codes are not allowed.</small></div>
+      <div class="form-group"><label>Applies to</label><select name="target_plan" required><option value="all_plans">Monthly &amp; 3-Month plans</option><option value="monthly">Monthly plan (30 days)</option><option value="quarterly">3-Month plan (90 days)</option></select></div>
+      <div class="form-group"><label>Discount (%)</label><input type="number" name="discount_percent" min="1" max="99" step="1" placeholder="e.g. 15"><small class="hint">Recommended: works on both Monthly &amp; 3-Month plans. Leave blank if setting a fixed final price.</small></div>
+      <div class="form-group"><label>Or fixed final price (₦)</label><input type="number" name="discounted_price" min="1" step="1" placeholder="Optional if % set"><small class="hint">Used only when Discount (%) is blank and targeting one plan.</small></div>
       <div class="form-group"><label>Institute (optional)</label><select name="partner_organization"><option value="">General code — no institute attribution</option>{% for organization in partner_organizations %}<option value="{{ organization.id }}">{{ organization.name }}</option>{% endfor %}</select></div>
       <div class="form-group"><label>Use limit (optional)</label><input type="number" name="max_uses" min="1" step="1" placeholder="Unlimited when blank"></div>
       <div class="form-group"><label>Expires on (optional)</label><input type="date" name="expires_at"></div>
@@ -39,40 +40,35 @@
     <div class="pricing-submit-row"><span class="hint">New codes are active immediately. Retired codes stay inactive until staff explicitly reactivate them.</span><button type="submit" class="btn-primary">Create discount code</button></div>
   </form>
   <div class="table-scroll-hint">← Swipe table sideways to view all columns →</div>
-  <div class="table-wrap"><table><thead><tr><th>Code</th><th>Plan</th><th>Final price</th><th>Institute</th><th>Uses</th><th>Expires</th><th>Status</th><th>Action</th></tr></thead><tbody>
-    {% for code in discount_codes %}<tr><td><strong>{{ code.code }}</strong><small>{{ code.label }}</small></td><td>{{ code.get_target_plan_display }}</td><td>₦{{ code.discounted_price|floatformat:'0' }}</td><td>{{ code.partner_organization.name|default:'General' }}</td><td>{{ code.times_used }}{% if code.max_uses %} / {{ code.max_uses }}{% else %} / unlimited{% endif %}</td><td>{{ code.expires_at|date:'j M Y'|default:'—' }}</td><td>{% if code.is_active %}<span class="badge badge-active">Active</span>{% else %}<span class="badge badge-disabled">Inactive</span>{% endif %}</td><td><form method="post" action="{% url 'monitor:toggle-discount-code' code.id %}">{% csrf_token %}<button type="submit" class="{% if code.is_active %}btn-danger{% else %}btn-primary{% endif %}">{% if code.is_active %}Disable{% else %}Reactivate{% endif %}</button></form></td></tr>
+  <div class="table-wrap"><table><thead><tr><th>Code</th><th>Plan</th><th>Offer</th><th>Institute</th><th>Uses</th><th>Expires</th><th>Status</th><th>Action</th></tr></thead><tbody>
+    {% for code in discount_codes %}<tr><td><strong>{{ code.code }}</strong><small>{{ code.label }}</small></td><td>{{ code.get_target_plan_display }}</td><td>{% if code.discount_percent %}{{ code.discount_percent }}% off{% else %}₦{{ code.discounted_price|floatformat:'0' }}{% endif %}</td><td>{{ code.partner_organization.name|default:'General' }}</td><td>{{ code.times_used }}{% if code.max_uses %} / {{ code.max_uses }}{% else %} / unlimited{% endif %}</td><td>{{ code.expires_at|date:'j M Y'|default:'—' }}</td><td>{% if code.is_active %}<span class="badge badge-active">Active</span>{% else %}<span class="badge badge-disabled">Inactive</span>{% endif %}</td><td><form method="post" action="{% url 'monitor:toggle-discount-code' code.id %}">{% csrf_token %}<button type="submit" class="{% if code.is_active %}btn-danger{% else %}btn-primary{% endif %}">{% if code.is_active %}Disable{% else %}Reactivate{% endif %}</button></form></td></tr>
     {% empty %}<tr><td colspan="8"><div class="empty">No discount codes configured yet.</div></td></tr>{% endfor %}
   </tbody></table></div>
 </section>
 
 <section class="control-section">
   <div class="control-section-head">
-    <div><p class="kicker">Current offers</p><h2>₦{{ plan_config.single_course_price|floatformat:"0" }} per course · ₦{{ plan_config.all_access_price|floatformat:"0" }} for all courses</h2></div>
+    <div><p class="kicker">Current offers</p><h2>₦{{ plan_config.monthly_price|floatformat:"0" }} / month · ₦{{ plan_config.quarterly_price|floatformat:"0" }} / 3 months</h2></div>
     <span class="badge badge-active">Editable prices</span>
   </div>
-  <p>Payment unlocks all university questions, complete study notes, and paid university features until the configured semester end date. Aspirant access is unchanged.</p>
+  <p>Both plans unlock all university questions, complete study notes, and paid university features. Renewals stack automatically onto any remaining active days. Aspirant access is unchanged.</p>
   <form method="post" action="{% url 'monitor:update-pricing' %}">
     {% csrf_token %}
     <div class="form-grid-3">
       <div class="form-group">
-        <label>Single-course semester price (₦)</label>
-        <input type="number" name="single_course_price" value="{{ plan_config.single_course_price }}" min="1" step="1" required>
-        <small class="hint">One complete university course. Applies to new purchases only.</small>
+        <label>Monthly plan price — 30 days (₦)</label>
+        <input type="number" name="monthly_price" value="{{ plan_config.monthly_price }}" min="1" step="1" required>
+        <small class="hint">30 days of full university access. Applies to new purchases only.</small>
       </div>
       <div class="form-group">
-        <label>All-course semester price (₦)</label>
-        <input type="number" name="all_access_price" value="{{ plan_config.all_access_price }}" min="1" step="1" required>
-        <small class="hint">Unlocks every university course. Existing and pending transactions keep their original price.</small>
+        <label>3-Month plan price — 90 days (₦)</label>
+        <input type="number" name="quarterly_price" value="{{ plan_config.quarterly_price }}" min="1" step="1" required>
+        <small class="hint">90 days of full university access. Existing and pending transactions keep their original price.</small>
       </div>
       <div class="form-group">
         <label>Limited-access period (days)</label>
         <input type="number" name="limited_access_days" value="{{ plan_config.limited_access_days }}" min="1" max="365" required>
         <small class="hint">Default: 14 days. Changing this recalculates every university student’s expiry from their original registration date.</small>
-      </div>
-      <div class="form-group">
-        <label>Current semester access ends</label>
-        <input type="date" name="semester_end_date" value="{{ plan_config.semester_end_date|date:'Y-m-d' }}" required>
-        <small class="hint">Set the next semester end date before the current one expires.</small>
       </div>
       <div class="form-group">
         <label>Paystack public key</label>
@@ -124,11 +120,11 @@
         <td><code>{{ tx.reference }}</code></td>
         <td><a href="{% url 'monitor:student-detail' tx.user.public_id %}">{{ tx.user.username }}</a></td>
         <td><strong>₦{{ tx.amount|floatformat:'0' }}</strong></td>
-        <td>{% if tx.access_type == 'single_course' %}{{ tx.course_code }} · single course{% elif tx.access_type == 'all_access' %}All university courses{% else %}Legacy transaction{% endif %}{% if tx.discount_code %}<small>{{ tx.discount_code.code }}</small>{% endif %}</td>
+        <td>{% if tx.access_type == 'monthly' %}Monthly pass (30 days){% elif tx.access_type == 'quarterly' %}3-Month pass (90 days){% elif tx.access_type == 'single_course' %}{{ tx.course_code }} · single course (legacy){% elif tx.access_type == 'all_access' %}All courses (legacy semester){% else %}Legacy transaction{% endif %}{% if tx.discount_code %}<small>{{ tx.discount_code.code }}</small>{% endif %}</td>
         <td>{% if tx.partner_organization %}<strong>{{ tx.partner_organization.name }}</strong><small>₦{{ tx.partner_commission_amount|intcomma }} commission{% if tx.partner_attribution_source %} · {{ tx.get_partner_attribution_source_display|default:tx.partner_attribution_source }}{% endif %}</small>{% else %}—{% endif %}</td>
         <td>{% if tx.status == 'success' %}<span class="badge badge-active">SUCCESS</span>{% elif tx.status == 'pending' %}<span class="badge badge-pending">PENDING</span>{% else %}<span class="badge badge-disabled">{{ tx.get_status_display|upper }}</span>{% endif %}</td>
         <td>{{ tx.created_at|date:'j M Y, H:i' }}</td>
-        <td>{% if tx.status == 'pending' and tx.access_type == 'all_access' or tx.status == 'pending' and tx.access_type == 'single_course' %}<form method="post" action="{% url 'monitor:verify-transaction' tx.reference %}" onsubmit="return confirm('Confirm this transaction against your payment evidence?');">{% csrf_token %}<button type="submit" class="btn-primary">Confirm payment</button></form>{% elif tx.status == 'success' %}<span style="color:#047857;font-size:11px;font-weight:700;">✓ Verified</span>{% else %}—{% endif %}</td>
+        <td>{% if tx.status == 'pending' and tx.access_type in 'monthly,quarterly,all_access,single_course' %}<form method="post" action="{% url 'monitor:verify-transaction' tx.reference %}" onsubmit="return confirm('Confirm this transaction against your payment evidence?');">{% csrf_token %}<button type="submit" class="btn-primary">Confirm payment</button></form>{% elif tx.status == 'success' %}<span style="color:#047857;font-size:11px;font-weight:700;">✓ Verified</span>{% else %}—{% endif %}</td>
       </tr>
       {% empty %}<tr><td colspan="8"><div class="empty">No payment transactions recorded yet.</div></td></tr>{% endfor %}
     </tbody>

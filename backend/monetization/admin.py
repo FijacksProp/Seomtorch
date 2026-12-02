@@ -10,17 +10,18 @@ from .models import (
     PartnerOrganization,
     PartnerAdminMembership,
     PartnerStudentMembership,
+    grant_access_for_transaction,
 )
 from .access_policy import is_university_user
 
 
 @admin.register(PlanConfig)
 class PlanConfigAdmin(admin.ModelAdmin):
-    list_display = ("all_access_price", "single_course_price", "limited_access_days", "semester_end_date", "screenshot_protection_enabled", "updated_at")
+    list_display = ("monthly_price", "quarterly_price", "limited_access_days", "screenshot_protection_enabled", "updated_at")
     fieldsets = (
-        ("University Semester Access", {
-            "fields": ("all_access_price", "single_course_price", "limited_access_days", "semester_end_date"),
-            "description": "Set the university preview duration and current semester end date. Prices apply to new purchases only.",
+        ("University Access Plans", {
+            "fields": ("monthly_price", "quarterly_price", "limited_access_days"),
+            "description": "Set the university preview duration and monthly (30d) / 3-month (90d) prices. Prices apply to new purchases only.",
         }),
         ("Paystack", {"fields": ("paystack_public_key", "paystack_secret_key")}),
         ("Security & Screen Protection", {
@@ -42,6 +43,7 @@ class DiscountCodeAdmin(admin.ModelAdmin):
     list_display = (
         "code",
         "label",
+        "discount_percent",
         "discounted_price",
         "target_plan",
         "times_used",
@@ -120,7 +122,7 @@ class PaymentTransactionAdmin(admin.ModelAdmin):
     def manually_unlock_transaction(self, request, queryset):
         config = PlanConfig.get_solo()
         count = 0
-        for tx in queryset.filter(status__in=[PaymentTransaction.Status.PENDING, PaymentTransaction.Status.FAILED], amount__gt=0, access_type__in=[PaymentTransaction.AccessType.ALL_ACCESS, PaymentTransaction.AccessType.SINGLE_COURSE]):
+        for tx in queryset.filter(status__in=[PaymentTransaction.Status.PENDING, PaymentTransaction.Status.FAILED], amount__gt=0, access_type__in=PaymentTransaction.ALL_VALID_PLANS):
             if not is_university_user(tx.user):
                 continue
             tx.status = PaymentTransaction.Status.SUCCESS
@@ -128,16 +130,7 @@ class PaymentTransactionAdmin(admin.ModelAdmin):
             tx.gateway_response = {"note": f"Manually verified by admin {request.user.username}"}
             tx.save()
 
-            CourseAccess.objects.create(
-                user=tx.user,
-                access_type=tx.access_type,
-                course_code=tx.course_code or "all",
-                starts_at=timezone.now(),
-                expires_at=config.semester_end_date,
-                is_active=True,
-                granted_by=CourseAccess.GrantedBy.PAYMENT,
-                reference=tx.reference,
-            )
+            grant_access_for_transaction(tx, config=config)
             if tx.discount_code_id:
                 DiscountCode.objects.filter(pk=tx.discount_code_id).update(times_used=F("times_used") + 1)
             partner_id = tx.partner_organization_id or (tx.discount_code.partner_organization_id if tx.discount_code_id else None)
@@ -164,10 +157,10 @@ class MonetizationEventAdmin(admin.ModelAdmin):
 
 @admin.register(PartnerOrganization)
 class PartnerOrganizationAdmin(admin.ModelAdmin):
-    list_display = ("name", "slug", "commission_amount", "is_active", "created_at")
+    list_display = ("name", "slug", "commission_percent", "commission_amount", "is_active", "created_at")
     list_filter = ("is_active",)
     search_fields = ("name", "slug", "contact_email")
-    readonly_fields = ("commission_amount",)
+    readonly_fields = ("commission_percent", "commission_amount")
 
 
 @admin.register(PartnerAdminMembership)

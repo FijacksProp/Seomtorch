@@ -446,7 +446,7 @@
     <div class="form-grid-3">
       <div class="form-group"><label>Grant type</label><select name="access_type" required><option value="all_access">All university courses</option><option value="single_course">Selected complete courses</option></select></div>
       <div class="form-group"><label>Courses (select one or more)</label><select name="course_codes" multiple size="4">{% for course in university_courses %}<option value="{{ course.code }}">{{ course.code }} · {{ course.name }}</option>{% endfor %}</select><small class="hint">Required only for selected-course grants. Use Ctrl/Command to select multiple.</small></div>
-      <div class="form-group"><label>Expiry date</label><input type="date" name="expires_at" value="{{ plan_config.semester_end_date|date:'Y-m-d' }}"><small class="hint">Defaults to the configured semester end.</small></div>
+      <div class="form-group"><label>Expiry date</label><input type="date" name="expires_at"><small class="hint">Defaults to 30 days from today when left blank.</small></div>
       <div class="form-group"><label>Reason for access</label><textarea name="reason" required minlength="5" maxlength="1000" rows="3" placeholder="Document why this exception is being granted."></textarea></div>
     </div>
     <button type="submit" class="btn-primary">Grant access</button>

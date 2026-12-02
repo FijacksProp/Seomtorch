@@ -218,8 +218,9 @@ let userAccessData = {
   limited_access_expires_at: null,
   access_percentage: 0,
   access_status: "not_applicable",
-  semester_price: 3000,
-  single_course_price: 1500,
+  monthly_price: 850,
+  quarterly_price: 2500,
+  semester_price: 850,
   expires_at: null,
 };
 
@@ -1311,7 +1312,7 @@ function shell(content) {
           </div>
         </div>
       </div>
-      <main id="main" class="${transitionClass}">${route !== "session" && eligibleForUniversityOffer(universityOfferOptions()) ? '<div class="course-access-note"><span><i aria-hidden="true"></i>University course access</span><button type="button" data-view-course-plans>View semester pass <span aria-hidden="true">→</span></button></div>' : ""}${route !== "session" && route !== "profile" ? securityNotice(currentUser?.account_security) : ""}${content}</main>
+      <main id="main" class="${transitionClass}">${route !== "session" && eligibleForUniversityOffer(universityOfferOptions()) ? '<div class="course-access-note"><span><i aria-hidden="true"></i>University course access</span><button type="button" data-view-course-plans>View access plans <span aria-hidden="true">→</span></button></div>' : ""}${route !== "session" && route !== "profile" ? securityNotice(currentUser?.account_security) : ""}${content}</main>
     </div>
   </div>${!isStandalone() && route !== "session" && route !== "profile" ? '<button class="pwa-install-fab" data-install-app>Install app</button>' : ""}`;
 }
@@ -5023,12 +5024,12 @@ async function renderUniCourse() {
     { label: data.code }
   ];
 
-  // hasCourse already declared above
+  const monthlyLabel = Number(subscriptionConfig?.monthly_price ?? userAccessData?.monthly_price ?? 850) || 850;
   const heroAccessBadge = hasCourse
-    ? `<span class="uni-course-access-state">Semester pass active · ends ${escapeHtml(new Date(userAccessData?.expires_at || subscriptionConfig?.semester_end_date || Date.now()).toLocaleDateString())}</span>`
+    ? `<span class="uni-course-access-state">University pass active · ends ${escapeHtml(new Date(userAccessData?.expires_at || Date.now()).toLocaleDateString())}</span><button type="button" class="button small outline uni-course-upgrade-btn" id="uni-hero-upgrade-btn">Extend pass</button>`
     : hasLimitedAccess
-      ? `<span class="uni-course-access-state">${userAccessData?.access_status === "preview" ? `Preview · ${samplePercentage}% access · ${escapeHtml(userAccessData?.limited_access_days_remaining ?? 0)} days left` : `${samplePercentage}% ongoing free sample`}</span><button type="button" class="button small accent uni-course-upgrade-btn" id="uni-hero-upgrade-btn">View access options · ₦${Number(subscriptionConfig?.single_course_price || 1500).toLocaleString()} per course</button>`
-      : `<button type="button" class="button small accent uni-course-upgrade-btn" id="uni-hero-upgrade-btn">View access options · ₦${Number(subscriptionConfig?.single_course_price || 1500).toLocaleString()} per course</button>`;
+      ? `<span class="uni-course-access-state">${userAccessData?.access_status === "preview" ? `Preview · ${samplePercentage}% access · ${escapeHtml(userAccessData?.limited_access_days_remaining ?? 0)} days left` : `${samplePercentage}% ongoing free sample`}</span><button type="button" class="button small accent uni-course-upgrade-btn" id="uni-hero-upgrade-btn">Unlock full access · From ₦${monthlyLabel.toLocaleString()}</button>`
+      : `<button type="button" class="button small accent uni-course-upgrade-btn" id="uni-hero-upgrade-btn">Unlock full access · From ₦${monthlyLabel.toLocaleString()}</button>`;
   const statsHtml = `<div class="uni-course-stats"><div class="uni-stat"><strong>${totalTopics}</strong><span>Topics</span></div><div class="uni-stat"><strong>${availableTopics}</strong><span>Published</span></div><div class="uni-stat"><strong>${totalTopics - availableTopics}</strong><span>Coming soon</span></div></div>`;
 
   let mixedCardHtml = "";
@@ -6423,139 +6424,27 @@ function renderNormalSession() {
 
 /* ─── Upgrade Modal & Paystack Checkout ────────────────────────────────── */
 
-function showLegacyUpgradeModal(options = {}) {
-  document.querySelector("#upgrade-modal-backdrop")?.remove();
-  const trigger = options.trigger || "general";
-  const courseCode = options.courseCode ? String(options.courseCode).toUpperCase() : "all university courses";
-  api.logMonetizationEvent(authToken, "upgrade_screen_viewed", { trigger, course: courseCode }).catch(() => {});
-
-  const backdrop = document.createElement("div");
-  backdrop.id = "upgrade-modal-backdrop";
-  backdrop.className = "upgrade-modal-backdrop";
-  const previewDays = Number(subscriptionConfig?.limited_access_days) || 14;
-  const samplePercentage = Number(userAccessData?.access_percentage) || 5;
-  const semesterEnd = subscriptionConfig?.semester_end_date
-    ? new Date(subscriptionConfig.semester_end_date).toLocaleDateString()
-    : "the current semester end date";
-  backdrop.innerHTML = `
-    <div class="upgrade-modal" role="dialog" aria-modal="true" aria-labelledby="upgrade-modal-title">
-      <div class="upgrade-header">
-        <div>
-          <div class="eyebrow">University access</div>
-          <h2 id="upgrade-modal-title">Your semester pass</h2>
-          <p>One clear plan for every university course on Seomtorch.</p>
-        </div>
-        <button type="button" class="uni-topic-config-close" id="upgrade-modal-close" aria-label="Close dialog">✕</button>
-      </div>
-      <article class="upgrade-plan-card selected">
-        <div class="upgrade-plan-head"><h3 class="upgrade-plan-title">Full university access</h3><div class="upgrade-plan-price">₦${Number(subscriptionConfig?.all_access_price || 3000).toLocaleString()} <small>/ semester</small></div></div>
-        <p>Available questions, study notes, and paid university features through ${escapeHtml(semesterEnd)}.</p>
-        <ul class="upgrade-plan-features">
-          <li><span class="check">✓</span> Every question across all university topics</li>
-          <li><span class="check">✓</span> Complete notes, diagrams, podcasts and recall guides</li>
-          <li><span class="check">✓</span> University challenges and other paid features</li>
-        </ul>
-        ${userAccessData?.access_status === "preview" ? `<p class="muted">Your ${samplePercentage}% preview lasts until ${escapeHtml(userAccessData.limited_access_expires_at ? new Date(userAccessData.limited_access_expires_at).toLocaleDateString() : `the end of your ${previewDays}-day period`)}. After that, a 5% sample remains available.</p>` : userAccessData?.access_status === "sample" ? `<p class="muted">Your ${previewDays}-day preview has ended. You can keep using a 5% sample, or get the pass for full access.</p>` : ""}
-        ${policyConsentMarkup("upgrade-accept-policies-legacy")}
-        <button type="button" class="button accent" id="upgrade-checkout-btn" disabled style="width:100%;padding:14px;font-size:15px;font-weight:800;">Pay ₦${Number(subscriptionConfig?.all_access_price || 3000).toLocaleString()} with Paystack →</button>
-        <div class="upgrade-security-badge"><span>Secured and verified by Paystack</span></div>
-      </article>
-    </div>`;
-  document.body.appendChild(backdrop);
-  bindPolicyTriggers(backdrop);
-
-  const consentCheckbox = backdrop.querySelector("#upgrade-accept-policies-legacy");
-  const checkoutBtn = backdrop.querySelector("#upgrade-checkout-btn");
-  consentCheckbox?.addEventListener("change", () => {
-    if (checkoutBtn) checkoutBtn.disabled = !consentCheckbox.checked;
-  });
-
-  const close = () => backdrop.remove();
-  backdrop.querySelector("#upgrade-modal-close")?.addEventListener("click", close);
-  backdrop.addEventListener("click", event => { if (event.target === backdrop) close(); });
-  backdrop.querySelector("#upgrade-checkout-btn")?.addEventListener("click", async event => {
-    const button = event.currentTarget;
-    if (!consentCheckbox?.checked) {
-      showToast("Please accept the Terms & Conditions and Refund Policy first.");
-      consentCheckbox?.focus();
-      return;
-    }
-    if (!authToken) {
-      close();
-      showToast("Sign in to purchase the university semester pass.");
-      return;
-    }
-    button.disabled = true;
-    button.textContent = "Connecting to Paystack…";
-    try {
-      api.logMonetizationEvent(authToken, "upgrade_button_tapped", { plan: "university_semester", amount: Number(subscriptionConfig?.all_access_price || 3000) }).catch(() => {});
-      const initRes = await api.initPayment(authToken, { access_type: "all_access" });
-      if (!window.PaystackPop || !initRes.public_key || initRes.public_key.startsWith("test_dummy")) {
-        throw new Error("Payment is temporarily unavailable. Please try again later.");
-      }
-      const handler = window.PaystackPop.setup({
-        key: initRes.public_key,
-        email: initRes.email || currentUser?.email,
-        amount: Number(initRes.amount_kobo),
-        currency: "NGN",
-        ref: initRes.reference,
-        callback: async response => {
-          showLoadingOverlay("Verifying payment", "Confirming your semester pass with Paystack…");
-          try {
-            const result = await api.verifyPayment(authToken, response?.reference || initRes.reference);
-            userAccessData = result.user_access;
-            await loadSubscriptionState();
-            close();
-            showToast("Payment confirmed. Your university access is now unlocked.");
-            render();
-          } catch (error) {
-            showToast(error.message || "Payment verification failed. Contact support if you were charged.");
-          } finally {
-            hideLoadingOverlay();
-          }
-        },
-        onClose: () => {
-          button.disabled = false;
-          button.textContent = `Pay ₦${Number(subscriptionConfig?.all_access_price || 3000).toLocaleString()} with Paystack →`;
-        },
-      });
-      handler.openIframe();
-    } catch (error) {
-      button.disabled = false;
-      button.textContent = `Pay ₦${Number(subscriptionConfig?.all_access_price || 3000).toLocaleString()} with Paystack →`;
-      showToast(error.message || "Could not start checkout.");
-    }
-  });
-}
-
 function showUpgradeModal(options = {}) {
   document.querySelector("#upgrade-modal-backdrop")?.remove();
   const trigger = options.trigger || "general";
-  const courses = Array.isArray(subscriptionConfig?.university_courses) ? subscriptionConfig.university_courses : [];
-  const requestedCode = String(options.courseCode || "").toUpperCase().replace(/\s+/g, "");
-  const matchedCourse = courses.find(item => String(item.code || "").toUpperCase().replace(/\s+/g, "") === requestedCode) || null;
-  const initialCourse = matchedCourse || courses[0] || null;
-  const startsSingle = Boolean(matchedCourse);
-  api.logMonetizationEvent(authToken, "upgrade_screen_viewed", { trigger, course: matchedCourse?.code || "all university courses" }).catch(() => {});
+  api.logMonetizationEvent(authToken, "upgrade_screen_viewed", { trigger, course: "all university courses" }).catch(() => {});
   const backdrop = document.createElement("div");
   backdrop.id = "upgrade-modal-backdrop";
   backdrop.className = "upgrade-modal-backdrop";
-  const semesterEnd = subscriptionConfig?.semester_end_date
-    ? new Date(subscriptionConfig.semester_end_date).toLocaleDateString()
-    : "the current semester end date";
-  const allPrice = Number(subscriptionConfig?.all_access_price ?? userAccessData?.semester_price ?? 3000) || 3000;
-  const singlePrice = Number(subscriptionConfig?.single_course_price ?? userAccessData?.single_course_price ?? 1500) || 1500;
-  const courseOptions = courses.map(item => `<option value="${escapeHtml(item.code)}" ${initialCourse && item.code === initialCourse.code ? "selected" : ""}>${escapeHtml(item.code)} · ${escapeHtml(item.name)}</option>`).join("");
+  const monthlyPrice = Number(subscriptionConfig?.monthly_price ?? userAccessData?.monthly_price ?? 850) || 850;
+  const quarterlyPrice = Number(subscriptionConfig?.quarterly_price ?? userAccessData?.quarterly_price ?? 2500) || 2500;
+  const currentExpiry = userAccessData?.has_all_access && userAccessData?.expires_at
+    ? new Date(userAccessData.expires_at).toLocaleDateString()
+    : null;
   backdrop.innerHTML = `
     <div class="upgrade-modal" role="dialog" aria-modal="true" aria-labelledby="upgrade-modal-title">
-      <div class="upgrade-header"><div><div class="eyebrow">University access</div><h2 id="upgrade-modal-title">Choose your access</h2><p>Both options end with the current semester on ${escapeHtml(semesterEnd)}.</p></div><button type="button" class="uni-topic-config-close" id="upgrade-modal-close" aria-label="Close dialog">×</button></div>
+      <div class="upgrade-header"><div><div class="eyebrow">University access</div><h2 id="upgrade-modal-title">${currentExpiry ? "Extend your access" : "Choose your plan"}</h2><p>${currentExpiry ? `Active until ${escapeHtml(currentExpiry)}. New days stack onto your remaining access.` : "Both plans unlock all university courses, notes, and practice banks."}</p></div><button type="button" class="uni-topic-config-close" id="upgrade-modal-close" aria-label="Close dialog">×</button></div>
       <div class="upgrade-plan-choice" role="radiogroup" aria-label="University access plan">
-        <button type="button" class="upgrade-plan-option ${startsSingle ? "" : "selected"}" data-plan="all_access" aria-pressed="${!startsSingle}"><span><strong>All university courses</strong><small>Questions, notes and paid university features</small></span><b>₦${allPrice.toLocaleString()}<small> / semester</small></b></button>
-        <button type="button" class="upgrade-plan-option ${startsSingle ? "selected" : ""}" data-plan="single_course" aria-pressed="${startsSingle}"><span><strong>One course</strong><small>Full access to a single course</small></span><b>₦${singlePrice.toLocaleString()}<small> / semester</small></b></button>
+        <button type="button" class="upgrade-plan-option selected" data-plan="monthly" aria-pressed="true"><span><strong>Monthly Pass</strong><small>30 days · Full access to all courses</small></span><b>₦${monthlyPrice.toLocaleString()}<small> / month</small></b></button>
+        <button type="button" class="upgrade-plan-option" data-plan="quarterly" aria-pressed="false"><span><strong>3-Month Pass</strong><small>90 days · Full access to all courses</small></span><b>₦${quarterlyPrice.toLocaleString()}<small> / 3 months</small></b></button>
       </div>
-      <label class="upgrade-course-field" id="upgrade-course-field" ${startsSingle ? "" : "hidden"}>Choose a course<select id="upgrade-course-select">${courseOptions || `<option value="${escapeHtml(initialCourse?.code || options.courseCode || "")}">${escapeHtml(initialCourse?.code || options.courseCode || "Choose course")}</option>`}</select></label>
       <div class="upgrade-discount-row"><label for="upgrade-discount-code">Discount code <span>(optional)</span></label><div><input id="upgrade-discount-code" type="text" autocomplete="off" maxlength="40" placeholder="Enter code"><button type="button" class="button outline small" id="upgrade-validate-code">Apply</button></div><p id="upgrade-discount-message" aria-live="polite"></p></div>
-      <p class="upgrade-access-note">Free preview: 20% for the period set by Seomtorch, then a 5% sample remains. Your history and progress are always retained.</p>
+      <p class="upgrade-access-note">Free preview: 20% for the period set by Seomtorch, then a 5% sample remains. Renewals stack onto your remaining active days, and your progress is always retained.</p>
       ${policyConsentMarkup("upgrade-accept-policies")}
       <button type="button" class="button accent" id="upgrade-checkout-btn" disabled style="width:100%;padding:14px;font-size:15px;font-weight:800;"></button>
       <div class="upgrade-security-badge"><span>Payment secured and verified by Paystack</span></div>
@@ -6563,10 +6452,8 @@ function showUpgradeModal(options = {}) {
   document.body.appendChild(backdrop);
   bindPolicyTriggers(backdrop);
 
-  let plan = startsSingle ? "single_course" : "all_access";
+  let plan = "monthly";
   let validatedCode = null;
-  const courseField = backdrop.querySelector("#upgrade-course-field");
-  const courseSelect = backdrop.querySelector("#upgrade-course-select");
   const codeInput = backdrop.querySelector("#upgrade-discount-code");
   const codeMessage = backdrop.querySelector("#upgrade-discount-message");
   const consentCheckbox = backdrop.querySelector("#upgrade-accept-policies");
@@ -6574,14 +6461,13 @@ function showUpgradeModal(options = {}) {
   consentCheckbox?.addEventListener("change", () => {
     checkoutButton.disabled = !consentCheckbox.checked;
   });
-  const amountForPlan = () => validatedCode?.amount || (plan === "all_access" ? allPrice : singlePrice);
+  const amountForPlan = () => validatedCode?.amount || (plan === "quarterly" ? quarterlyPrice : monthlyPrice);
   const updatePlan = () => {
     backdrop.querySelectorAll("[data-plan]").forEach(card => {
       const chosen = card.dataset.plan === plan;
       card.classList.toggle("selected", chosen);
       card.setAttribute("aria-pressed", String(chosen));
     });
-    courseField.hidden = plan !== "single_course";
     checkoutButton.textContent = `Pay ₦${Number(amountForPlan()).toLocaleString()} with Paystack →`;
   };
   const invalidateCode = () => {
@@ -6595,7 +6481,6 @@ function showUpgradeModal(options = {}) {
     plan = card.dataset.plan;
     invalidateCode();
   }));
-  courseSelect?.addEventListener("change", invalidateCode);
   codeInput?.addEventListener("input", invalidateCode);
   backdrop.querySelector("#upgrade-validate-code")?.addEventListener("click", async event => {
     const button = event.currentTarget;
@@ -6605,7 +6490,7 @@ function showUpgradeModal(options = {}) {
     button.disabled = true;
     codeMessage.textContent = "Checking code…";
     try {
-      validatedCode = await api.validateDiscountCode(authToken, { code, access_type: plan, course_code: courseSelect?.value || "" });
+      validatedCode = await api.validateDiscountCode(authToken, { code, access_type: plan });
       codeMessage.textContent = `${validatedCode.label || validatedCode.code} applied${validatedCode.partner ? ` · ${validatedCode.partner}` : ""}.`;
       codeMessage.className = "is-success";
       updatePlan();
@@ -6624,13 +6509,11 @@ function showUpgradeModal(options = {}) {
   checkoutButton.addEventListener("click", async () => {
     if (!consentCheckbox?.checked) { showToast("Please accept the Terms & Conditions and Refund Policy first."); consentCheckbox?.focus(); return; }
     if (!authToken) { close(); showToast("Sign in to purchase university access."); return; }
-    if (plan === "single_course" && !courseSelect?.value) { showToast("Choose a course first."); return; }
     checkoutButton.disabled = true;
     checkoutButton.textContent = "Connecting to Paystack…";
     try {
-      const courseCode = plan === "single_course" ? courseSelect.value : "all";
-      api.logMonetizationEvent(authToken, "upgrade_button_tapped", { plan, course: courseCode, amount: amountForPlan() }).catch(() => {});
-      const initRes = await api.initPayment(authToken, { access_type: plan, course_code: courseCode, discount_code: codeInput.value.trim().toUpperCase() });
+      api.logMonetizationEvent(authToken, "upgrade_button_tapped", { plan, course: "all", amount: amountForPlan() }).catch(() => {});
+      const initRes = await api.initPayment(authToken, { access_type: plan, course_code: "all", discount_code: codeInput.value.trim().toUpperCase() });
       if (!window.PaystackPop || !initRes.public_key || initRes.public_key.startsWith("test_dummy")) throw new Error("Payment is temporarily unavailable. Please try again later.");
       const paystack = window.PaystackPop.setup({
         key: initRes.public_key, email: initRes.email || currentUser?.email, amount: Number(initRes.amount_kobo), currency: "NGN", ref: initRes.reference,
@@ -6646,11 +6529,11 @@ function showUpgradeModal(options = {}) {
           } catch (error) { showToast(error.message || "Payment verification failed. Contact support if you were charged."); }
           finally { hideLoadingOverlay(); }
         },
-        onClose: () => { checkoutButton.disabled = false; updatePlan(); }
+        onClose: () => { checkoutButton.disabled = !consentCheckbox?.checked; updatePlan(); }
       });
       paystack.openIframe();
     } catch (error) {
-      checkoutButton.disabled = false;
+      checkoutButton.disabled = !consentCheckbox?.checked;
       updatePlan();
       showToast(error.message || "Could not start checkout.");
     }
@@ -6805,7 +6688,7 @@ async function renderUniNote() {
             <div class="uni-block-badges">
               <span class="uni-block-num-pill">BLOCK ${String(b.number).padStart(2, "0")}</span>
               <span class="uni-block-cat-pill">${escapeHtml(b.category)}</span>
-              <span class="uni-block-lock-pill">🔒 Included in semester pass</span>
+              <span class="uni-block-lock-pill">🔒 Included in university pass</span>
             </div>
             <h2 class="uni-block-title">${escapeHtml(b.title)}</h2>
           </div>
@@ -6838,7 +6721,7 @@ async function renderUniNote() {
             </div>
             <h3 class="locked-cta-title">Unlock Block ${b.number}: ${escapeHtml(b.title)}</h3>
             <p class="locked-cta-desc">
-              The remaining ${Math.max(0, totalBlocks - accessibleBlocks)} blocks are locked. Choose a single-course pass for ₦${Number(subscriptionConfig?.single_course_price || 1500).toLocaleString()} or all-course access for ₦${Number(subscriptionConfig?.all_access_price || 3000).toLocaleString()}.
+              The remaining ${Math.max(0, totalBlocks - accessibleBlocks)} blocks are locked. Unlock full access starting at ₦${Number(subscriptionConfig?.monthly_price ?? 850).toLocaleString()}/month or ₦${Number(subscriptionConfig?.quarterly_price ?? 2500).toLocaleString()} for 3 months.
             </p>
             <div class="locked-feature-tags">
               <span class="locked-tag">✓ All ${totalBlocks} Illustrated Blocks</span>
@@ -7148,7 +7031,7 @@ async function renderUniNote() {
               </div>
               <h3>Unlock Remaining ${totalBlocks - accessibleBlocks} Blocks</h3>
               <p>
-                Your current access includes about ${accessPercentage}% of these study notes. The semester pass unlocks all ${totalBlocks} blocks, diagrams, audio guides and other university features.
+                Your current access includes about ${accessPercentage}% of these study notes. A university pass unlocks all ${totalBlocks} blocks, diagrams, audio guides and other university features.
               </p>
               <div class="locked-feature-tags">
                 <span class="locked-tag">✓ Full continuous notebook reading</span>
@@ -7384,7 +7267,7 @@ async function renderUniNote() {
       const blockId = btn.dataset.audioBlockId;
       const textToSpeak = btn.dataset.audioText || "";
       if (!isNoteFullyUnlocked && !unlockedNoteBlockIds.has(String(blockId))) {
-        showToast("🔒 Audio guide for this block is included with the semester pass.");
+        showToast("🔒 Audio guide for this block is included with the university pass.");
         api.logMonetizationEvent(authToken, "locked_podcast_tapped", { course: courseCode, block: blockId }).catch(() => {});
         showUpgradeModal({ trigger: "locked_notebook_podcast", courseCode });
         return;
@@ -7410,7 +7293,7 @@ async function renderUniNote() {
     btn.addEventListener("click", () => {
       const blockId = btn.dataset.recallToggle;
       if (!isNoteFullyUnlocked && !unlockedNoteBlockIds.has(String(blockId))) {
-        showToast("🔒 Recall guide for this block is included with the semester pass.");
+        showToast("🔒 Recall guide for this block is included with the university pass.");
         api.logMonetizationEvent(authToken, "locked_recall_tapped", { course: courseCode, block: blockId }).catch(() => {});
         showUpgradeModal({ trigger: "locked_recall_guide", courseCode });
         return;
@@ -7461,7 +7344,7 @@ async function renderUniNote() {
       e?.stopPropagation?.();
       const blockId = btn.dataset.transcriptToggle;
       if (!isNoteFullyUnlocked && !unlockedNoteBlockIds.has(String(blockId))) {
-        showToast("🔒 Transcript for this block is included with the semester pass.");
+        showToast("🔒 Transcript for this block is included with the university pass.");
         showUpgradeModal({ trigger: "locked_podcast_transcript", courseCode });
         return;
       }

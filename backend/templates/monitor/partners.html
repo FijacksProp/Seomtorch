@@ -14,7 +14,7 @@
       <div class="form-group"><label for="partner-name">Institute name</label><input id="partner-name" name="name" maxlength="180" required placeholder="Example University"></div>
       <div class="form-group"><label for="partner-slug">Link identifier (optional)</label><input id="partner-slug" name="slug" maxlength="190" placeholder="example-university"><small class="hint">Used in the shareable registration link.</small></div>
       <div class="form-group"><label for="partner-email">Contact email (optional)</label><input id="partner-email" name="contact_email" type="email" placeholder="partnerships@example.edu"></div>
-      <div class="form-group"><label for="partner-commission">Commission per successful payment (NGN)</label><input id="partner-commission" name="commission_amount" type="number" min="0" step="1" required value="0"><small class="hint">Recorded at checkout, and capped at the payment amount.</small></div>
+      <div class="form-group"><label for="partner-commission">Commission per successful payment (%)</label><input id="partner-commission" name="commission_percent" type="number" min="0" max="100" step="0.5" required value="20"><small class="hint">Percentage of the net payment amount recorded at checkout (0–100%).</small></div>
     </div>
     <button class="btn-primary" type="submit">Create institute and referral link</button>
   </form>
@@ -53,8 +53,8 @@
           </section>
           <section class="partner-org-field" aria-labelledby="partner-commission-label-{{ organization.id }}">
             <span class="partner-field-label" id="partner-commission-label-{{ organization.id }}">Commission per successful payment</span>
-            <strong class="partner-current-rate">₦{{ organization.commission_amount|floatformat:'0' }} <small>per payment</small></strong>
-            <form class="partner-rate-form" method="post" action="{% url 'monitor:update-partner-commission' organization.id %}">{% csrf_token %}<label for="commission-{{ organization.id }}">New rate (₦)</label><div><input id="commission-{{ organization.id }}" aria-label="New commission for {{ organization.name }} in naira" type="number" min="0" step="1" name="commission_amount" value="{{ organization.commission_amount }}" required><button type="submit" class="btn-outline">Save rate</button></div></form>
+            <strong class="partner-current-rate">{% if organization.commission_percent > 0 %}{{ organization.commission_percent|floatformat:'-2' }}% <small>of each payment</small>{% else %}₦{{ organization.commission_amount|floatformat:'0' }} <small>flat legacy rate</small>{% endif %}</strong>
+            <form class="partner-rate-form" method="post" action="{% url 'monitor:update-partner-commission' organization.id %}">{% csrf_token %}<label for="commission-{{ organization.id }}">New rate (%)</label><div><input id="commission-{{ organization.id }}" aria-label="New commission for {{ organization.name }} in percent" type="number" min="0" max="100" step="0.5" name="commission_percent" value="{{ organization.commission_percent|floatformat:'-2' }}" required><button type="submit" class="btn-outline">Save rate</button></div></form>
           </section>
         </div>
 

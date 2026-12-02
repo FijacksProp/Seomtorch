@@ -4,6 +4,7 @@ import secrets
 import string
 import uuid
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 
 from django.contrib import messages
 from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
@@ -30,6 +31,7 @@ from monetization.models import (
     PaymentTransaction,
     PlanConfig,
     MonetizationEvent,
+    grant_access_for_transaction,
 )
 from monetization.access_policy import limited_access_duration_days, limited_access_percentage, limited_access_is_active, is_university_user
 from .analytics import session_analytics, user_test_analytics
@@ -968,7 +970,7 @@ def grant_student_access(request, public_id):
             expires = datetime.strptime(expires_value, "%Y-%m-%d")
             expires_at = timezone.make_aware(expires.replace(hour=23, minute=59, second=59, microsecond=999999))
         else:
-            expires_at = config.semester_end_date
+            expires_at = timezone.now() + timedelta(days=30)
         if expires_at <= timezone.now():
             raise ValueError("Expiry must be in the future.")
     except ValueError as error:
@@ -1053,12 +1055,12 @@ def monetization_hub(request):
 def update_pricing(request):
     config = PlanConfig.get_solo()
     try:
-        all_price = int(request.POST.get("all_access_price", config.all_access_price))
-        single_price = int(request.POST.get("single_course_price", config.single_course_price))
-        if all_price < 1 or single_price < 1:
-            raise ValueError("Both access prices must be greater than zero.")
-        config.all_access_price = all_price
-        config.single_course_price = single_price
+        monthly_price = int(request.POST.get("monthly_price", config.monthly_price))
+        quarterly_price = int(request.POST.get("quarterly_price", config.quarterly_price))
+        if monthly_price < 1 or quarterly_price < 1:
+            raise ValueError("Both subscription prices must be greater than zero.")
+        config.monthly_price = monthly_price
+        config.quarterly_price = quarterly_price
         semester_end_str = request.POST.get("semester_end_date", "").strip()
         if semester_end_str:
             semester_end = datetime.strptime(semester_end_str, "%Y-%m-%d")
@@ -1079,8 +1081,8 @@ def update_pricing(request):
             config.paystack_secret_key = sk
 
         # Pricing must not overwrite a simultaneous shield change or purchase count.
-        config.save(update_fields=("all_access_price", "single_course_price", "semester_end_date", "limited_access_days", "paystack_public_key", "paystack_secret_key", "updated_at"))
-        messages.success(request, f"Pricing saved: all courses ₦{config.all_access_price:,}; one course ₦{config.single_course_price:,}. Existing and pending transactions are unchanged.")
+        config.save(update_fields=("monthly_price", "quarterly_price", "semester_end_date", "limited_access_days", "paystack_public_key", "paystack_secret_key", "updated_at"))
+        messages.success(request, f"Pricing saved: Monthly (30d) ₦{config.monthly_price:,}; 3-Month (90d) ₦{config.quarterly_price:,}. Existing and pending transactions are unchanged.")
     except Exception as e:
         messages.error(request, f"Error saving pricing settings: {e}")
 
@@ -1126,7 +1128,7 @@ def verify_transaction_manual(request, reference):
     tx = get_object_or_404(PaymentTransaction.objects.select_for_update().select_related("discount_code"), reference=reference)
     config = PlanConfig.get_solo()
 
-    if tx.access_type not in {PaymentTransaction.AccessType.ALL_ACCESS, PaymentTransaction.AccessType.SINGLE_COURSE} or tx.amount < 1 or not is_university_user(tx.user):
+    if tx.access_type not in PaymentTransaction.ALL_VALID_PLANS or tx.amount < 1 or not is_university_user(tx.user):
         messages.error(request, "Only a valid university access transaction can be confirmed here.")
         return redirect("monitor:monetization")
 
@@ -1138,18 +1140,7 @@ def verify_transaction_manual(request, reference):
     tx.paid_at = timezone.now()
     tx.gateway_response = {"note": f"Manually verified by admin {request.user.username}"}
     tx.save(update_fields=["status", "paid_at", "gateway_response"])
-    CourseAccess.objects.get_or_create(
-        reference=tx.reference,
-        defaults={
-            "user": tx.user,
-            "access_type": tx.access_type,
-            "course_code": tx.course_code or "all",
-            "starts_at": timezone.now(),
-            "expires_at": config.semester_end_date,
-            "is_active": True,
-            "granted_by": CourseAccess.GrantedBy.PAYMENT,
-        },
-    )
+    grant_access_for_transaction(tx, config=config)
     if tx.discount_code_id:
         DiscountCode.objects.filter(pk=tx.discount_code_id).update(times_used=models.F("times_used") + 1)
     partner_id = tx.partner_organization_id or (tx.discount_code.partner_organization_id if tx.discount_code_id else None)
@@ -1175,14 +1166,26 @@ def create_discount_code(request):
     target_plan = request.POST.get("target_plan", "").strip()
     organization_id = request.POST.get("partner_organization", "").strip()
     config = PlanConfig.get_solo()
-    if not code or not label or target_plan not in {DiscountCode.PlanType.ALL_ACCESS, DiscountCode.PlanType.SINGLE_COURSE}:
+    allowed_plans = {DiscountCode.PlanType.ALL_PLANS, DiscountCode.PlanType.MONTHLY, DiscountCode.PlanType.QUARTERLY}
+    if not code or not label or target_plan not in allowed_plans:
         messages.error(request, "Enter a code, label, and valid plan type.")
         return redirect("monitor:monetization")
     try:
-        discounted_price = int(request.POST.get("discounted_price", ""))
-        base_price = config.all_access_price if target_plan == DiscountCode.PlanType.ALL_ACCESS else config.single_course_price
-        if discounted_price <= 0 or discounted_price >= base_price:
-            raise ValueError("The code's final price must be at least ₦1 and lower than the selected plan price.")
+        percent_raw = request.POST.get("discount_percent", "").strip()
+        price_raw = request.POST.get("discounted_price", "").strip()
+        discount_percent = int(percent_raw) if percent_raw else 0
+        discounted_price = int(price_raw) if price_raw else 0
+
+        if discount_percent > 0:
+            if not 1 <= discount_percent <= 99:
+                raise ValueError("Percentage discount must be between 1% and 99%.")
+            discounted_price = 0
+        else:
+            if target_plan == DiscountCode.PlanType.ALL_PLANS:
+                raise ValueError("Percentage discount is required when applying a code to both Monthly and 3-Month plans.")
+            base_price = config.price_for_plan(target_plan)
+            if discounted_price <= 0 or discounted_price >= base_price:
+                raise ValueError("The code's final price must be at least ₦1 and lower than the selected plan price.")
         max_uses = request.POST.get("max_uses", "").strip()
         max_uses = int(max_uses) if max_uses else None
         if max_uses is not None and max_uses < 1:
@@ -1195,9 +1198,9 @@ def create_discount_code(request):
         organization = get_object_or_404(PartnerOrganization, pk=organization_id, is_active=True) if organization_id else None
         discount = DiscountCode(
             code=code, label=label, target_plan=target_plan,
-            discounted_price=discounted_price, max_uses=max_uses,
-            expires_at=expires_at, partner_organization=organization,
-            is_active=True,
+            discount_percent=discount_percent, discounted_price=discounted_price,
+            max_uses=max_uses, expires_at=expires_at,
+            partner_organization=organization, is_active=True,
         )
         discount.full_clean()
         discount.save()
@@ -1207,7 +1210,8 @@ def create_discount_code(request):
     except IntegrityError:
         messages.error(request, "That code already exists. Choose a different code.")
         return redirect("monitor:monetization")
-    messages.success(request, f"Discount code {discount.code} created at ₦{discount.discounted_price:,}.")
+    summary = f"{discount.discount_percent}% off" if discount.discount_percent else f"₦{discount.discounted_price:,}"
+    messages.success(request, f"Discount code {discount.code} created ({summary}).")
     return redirect("monitor:monetization")
 
 
@@ -1247,12 +1251,19 @@ def partners_hub(request):
 def create_partner_organization(request):
     name = request.POST.get("name", "").strip()
     contact_email = request.POST.get("contact_email", "").strip().lower()
+    commission_percent = Decimal("0")
+    commission_amount = 0
     try:
-        commission_amount = int(request.POST.get("commission_amount", ""))
-        if commission_amount < 0:
-            raise ValueError
-    except (TypeError, ValueError):
-        messages.error(request, "Enter a valid commission amount in naira (zero is allowed).")
+        if "commission_percent" in request.POST and request.POST.get("commission_percent", "").strip() != "":
+            commission_percent = Decimal(request.POST.get("commission_percent", "").strip())
+            if commission_percent < 0 or commission_percent > 100:
+                raise ValueError
+        elif "commission_amount" in request.POST and request.POST.get("commission_amount", "").strip() != "":
+            commission_amount = int(request.POST.get("commission_amount", ""))
+            if commission_amount < 0:
+                raise ValueError
+    except (TypeError, ValueError, InvalidOperation):
+        messages.error(request, "Enter a valid commission percentage between 0 and 100.")
         return redirect("monitor:partners")
     if not name:
         messages.error(request, "Enter the institute name.")
@@ -1265,7 +1276,8 @@ def create_partner_organization(request):
         suffix += 1
     try:
         organization = PartnerOrganization.objects.create(
-            name=name, slug=slug, contact_email=contact_email, commission_amount=commission_amount,
+            name=name, slug=slug, contact_email=contact_email,
+            commission_percent=commission_percent, commission_amount=commission_amount,
         )
     except IntegrityError:
         messages.error(request, "An institute with that name already exists.")
@@ -1277,6 +1289,7 @@ def create_partner_organization(request):
             "organization_id": organization.pk,
             "organization_name": organization.name,
             "organization_slug": organization.slug,
+            "commission_percent": str(organization.commission_percent),
             "commission_amount": organization.commission_amount,
             "staff": request.user.username,
         },
@@ -1289,12 +1302,37 @@ def create_partner_organization(request):
 @require_POST
 def update_partner_commission(request, organization_id):
     organization = get_object_or_404(PartnerOrganization, pk=organization_id)
+    if "commission_percent" in request.POST and request.POST.get("commission_percent", "").strip() != "":
+        try:
+            commission_percent = Decimal(request.POST.get("commission_percent", "").strip())
+            if commission_percent < 0 or commission_percent > 100:
+                raise ValueError
+        except (TypeError, ValueError, InvalidOperation):
+            messages.error(request, "Enter a valid commission percentage between 0 and 100.")
+            return redirect("monitor:partners")
+        previous_percent = str(organization.commission_percent)
+        organization.commission_percent = commission_percent
+        organization.save(update_fields=["commission_percent"])
+        MonetizationEvent.objects.create(
+            user=request.user,
+            event_name="partner_commission_rate_updated",
+            metadata={
+                "organization_id": organization.pk,
+                "organization_name": organization.name,
+                "previous_percent": previous_percent,
+                "new_percent": str(commission_percent),
+                "staff": request.user.username,
+            },
+        )
+        messages.success(request, f"{organization.name}'s commission rate is now {commission_percent}% per payment. Existing transaction reports are unchanged.")
+        return redirect("monitor:partners")
+
     try:
         commission_amount = int(request.POST.get("commission_amount", ""))
         if commission_amount < 0:
             raise ValueError
     except (TypeError, ValueError):
-        messages.error(request, "Enter a valid commission amount in naira (zero is allowed).")
+        messages.error(request, "Enter a valid commission percentage between 0 and 100.")
         return redirect("monitor:partners")
     previous_amount = organization.commission_amount
     organization.commission_amount = commission_amount

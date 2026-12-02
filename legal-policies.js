@@ -19,7 +19,7 @@ const TERMS_HTML = `
     <h3>3. Learning Tracks &amp; Access</h3>
     <ul>
       <li><strong>Exam Aspirants (JAMB / WAEC / NECO / Post-UTME):</strong> Provides practice questions, timed and guided study sessions, explanations, and progress tracking.</li>
-      <li><strong>University Students:</strong> New university accounts receive a limited-access preview period (configured per semester, currently 14 days) to explore sample materials. Full access to a single course or all university courses requires purchasing a <strong>Semester Pass</strong>, active until the semester end date shown at checkout.</li>
+      <li><strong>University Students:</strong> New university accounts receive a limited-access preview period (configured per semester, currently 14 days) to explore sample materials. Full access to all university courses is available via a <strong>Monthly Pass (30 days)</strong> or <strong>3-Month Pass (90 days)</strong>, and renewing adds onto your remaining active days.</li>
       <li>Seomtorch is a study companion. Practice scores and analytics reflect your activity on Seomtorch only and are not official examination predictions or university grades.</li>
     </ul>
 
@@ -53,7 +53,7 @@ const REFUND_HTML = `
     <p class="legal-meta"><strong>Effective Date:</strong> ${POLICY_EFFECTIVE_DATE} &middot; <strong>Support:</strong> <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a></p>
 
     <h3>1. Digital Access &amp; General Rule</h3>
-    <p>University Semester Passes (Single-Course Access and Full University Access) grant immediate digital access to study notes, question banks, and practice tools upon payment confirmation via Paystack. Because digital content is delivered immediately, purchases are generally non-refundable once accessed, except under the clear conditions below.</p>
+    <p>University Passes (Monthly 30-Day and 3-Month 90-Day Plans) grant immediate digital access to study notes, question banks, and practice tools upon payment confirmation via Paystack. Because digital content is delivered immediately, purchases are generally non-refundable once accessed, except under the clear conditions below.</p>
 
     <h3>2. When You Are Eligible for a Refund</h3>
     <p>You may request a refund if any of the following applies:</p>
@@ -70,7 +70,7 @@ const REFUND_HTML = `
       <li>Change of mind after extensively using paid materials or beyond the eligibility windows above.</li>
       <li>Discount codes not applied prior to completing checkout.</li>
       <li>Account suspension or termination resulting from a breach of our Terms and Conditions (such as screen-capture abuse, scraping, or account sharing).</li>
-      <li>Unused time remaining at the natural end of a semester (all Semester Passes expire on the published semester end date).</li>
+      <li><strong>Unused Days on Expiry:</strong> Unused time remaining at the natural expiration of a Monthly or 3-Month pass (note that renewing before expiry stacks onto remaining active days).</li>
     </ul>
 
     <h3>4. Processing Time &amp; How to Request</h3>

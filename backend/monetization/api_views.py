@@ -21,6 +21,7 @@ from .models import (
     PartnerStudentMembership,
     PaymentTransaction,
     MonetizationEvent,
+    grant_access_for_transaction,
 )
 from .access_policy import (
     is_university_user,
@@ -34,11 +35,12 @@ def _complete_verified_payment(tx, config, gateway_response):
     """Apply a verified payment exactly once, regardless of callback ordering."""
     if tx.status == PaymentTransaction.Status.SUCCESS:
         return False
+    is_legacy_plan = tx.access_type in {PaymentTransaction.AccessType.ALL_ACCESS, PaymentTransaction.AccessType.SINGLE_COURSE}
     if (
-        tx.access_type not in {PaymentTransaction.AccessType.ALL_ACCESS, PaymentTransaction.AccessType.SINGLE_COURSE}
+        tx.access_type not in PaymentTransaction.ALL_VALID_PLANS
         or tx.amount <= 0
         or not is_university_user(tx.user)
-        or config.semester_end_date <= timezone.now()
+        or (is_legacy_plan and config.semester_end_date <= timezone.now())
     ):
         return False
 
@@ -49,18 +51,7 @@ def _complete_verified_payment(tx, config, gateway_response):
     tx.gateway_reference = str((gateway_response or {}).get("reference") or tx.reference)
     tx.save(update_fields=("status", "paid_at", "gateway_response", "gateway_reference"))
 
-    CourseAccess.objects.get_or_create(
-        reference=tx.reference,
-        defaults={
-            "user": tx.user,
-            "access_type": tx.access_type,
-            "course_code": tx.course_code or "all",
-            "starts_at": now,
-            "expires_at": config.semester_end_date,
-            "is_active": True,
-            "granted_by": CourseAccess.GrantedBy.PAYMENT,
-        },
-    )
+    grant_access_for_transaction(tx, config=config, now=now)
     if tx.discount_code_id:
         DiscountCode.objects.filter(pk=tx.discount_code_id).update(times_used=F("times_used") + 1)
     partner_organization_id = tx.partner_organization_id or (tx.discount_code.partner_organization_id if tx.discount_code_id else None)
@@ -106,11 +97,9 @@ class SubscriptionConfigView(APIView):
         user_access = CourseAccess.get_user_access_summary(user)
 
         return Response({
-            "semester_price": config.all_access_price,
-            "all_access_price": config.all_access_price,
-            "single_course_price": config.single_course_price,
-            "university_courses": list(Subject.objects.filter(track=Subject.Track.UNIVERSITY, is_active=True).exclude(code="").order_by("position", "code").values("code", "name")),
-            "semester_end_date": config.semester_end_date.isoformat(),
+            "monthly_price": config.monthly_price,
+            "quarterly_price": config.quarterly_price,
+            "semester_price": config.monthly_price,
             "limited_access_days": config.limited_access_days,
             "screenshot_protection_enabled": config.screenshot_protection_enabled,
             "paystack_public_key": config.paystack_public_key or getattr(settings, "PAYSTACK_PUBLIC_KEY", ""),
@@ -124,10 +113,9 @@ class ValidateDiscountCodeView(APIView):
     def post(self, request):
         code = str(request.data.get("code") or "").strip().upper()
         access_type = str(request.data.get("access_type") or "").strip()
-        course_code = str(request.data.get("course_code") or "").strip().upper()
         config = PlanConfig.get_solo()
-        if access_type not in {PaymentTransaction.AccessType.ALL_ACCESS, PaymentTransaction.AccessType.SINGLE_COURSE}:
-            return Response({"detail": "Choose a valid purchase plan."}, status=status.HTTP_400_BAD_REQUEST)
+        if access_type not in PaymentTransaction.ACTIVE_PLANS:
+            return Response({"detail": "Choose a valid purchase plan (monthly or 3-month)."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             discount = DiscountCode.objects.select_related("partner_organization").get(code__iexact=code)
         except DiscountCode.DoesNotExist:
@@ -135,16 +123,23 @@ class ValidateDiscountCodeView(APIView):
         valid, reason = discount.is_valid_for(access_type)
         if not valid:
             return Response({"valid": False, "detail": reason}, status=status.HTTP_400_BAD_REQUEST)
-        if access_type == PaymentTransaction.AccessType.SINGLE_COURSE and not Subject.objects.filter(track=Subject.Track.UNIVERSITY, code__iexact=course_code, is_active=True).exists():
-            return Response({"detail": "Choose an available university course."}, status=status.HTTP_400_BAD_REQUEST)
         if discount.partner_organization_id:
             existing = PartnerStudentMembership.objects.filter(user=request.user).values_list("organization_id", flat=True).first()
             if existing and existing != discount.partner_organization_id:
                 return Response({"valid": False, "detail": "Your account is already linked to another partner institution. Contact Seomtorch support if this is incorrect."}, status=status.HTTP_409_CONFLICT)
-        base_price = config.all_access_price if access_type == PaymentTransaction.AccessType.ALL_ACCESS else config.single_course_price
-        if discount.discounted_price <= 0 or discount.discounted_price >= base_price:
+        base_price = config.price_for_plan(access_type)
+        final_price = discount.compute_final_price(base_price)
+        if final_price <= 0 or final_price >= base_price:
             return Response({"valid": False, "detail": "This code is not configured with a valid reduced price."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response({"valid": True, "code": discount.code, "label": discount.label, "amount": discount.discounted_price, "base_price": base_price, "partner": discount.partner_organization.name if discount.partner_organization_id else None})
+        return Response({
+            "valid": True,
+            "code": discount.code,
+            "label": discount.label,
+            "discount_percent": discount.discount_percent,
+            "amount": final_price,
+            "base_price": base_price,
+            "partner": discount.partner_organization.name if discount.partner_organization_id else None,
+        })
 
 
 class InitializePaymentView(APIView):
@@ -157,20 +152,13 @@ class InitializePaymentView(APIView):
     def post(self, request):
         config = PlanConfig.get_solo()
         if not is_university_user(request.user):
-            return Response({"detail": "This university semester pass is available to university accounts only."}, status=status.HTTP_403_FORBIDDEN)
-        access_type = str(request.data.get("access_type") or PaymentTransaction.AccessType.ALL_ACCESS).strip()
-        course_code = str(request.data.get("course_code") or "").strip().upper()
-        if access_type not in {PaymentTransaction.AccessType.ALL_ACCESS, PaymentTransaction.AccessType.SINGLE_COURSE}:
-            return Response({"detail": "Choose a valid university access plan."}, status=status.HTTP_400_BAD_REQUEST)
-        if access_type == PaymentTransaction.AccessType.SINGLE_COURSE and not Subject.objects.filter(track=Subject.Track.UNIVERSITY, code__iexact=course_code, is_active=True).exists():
-            return Response({"detail": "That course is not available for purchase."}, status=status.HTTP_400_BAD_REQUEST)
-        if config.semester_end_date <= timezone.now():
-            return Response({"detail": "The current semester access period has ended. Please contact Seomtorch support."}, status=status.HTTP_400_BAD_REQUEST)
-        selected_course = course_code if access_type == PaymentTransaction.AccessType.SINGLE_COURSE else "all"
-        if CourseAccess.user_has_course_access(request.user, selected_course):
-            return Response({"detail": "Your university semester pass is already active."}, status=status.HTTP_409_CONFLICT)
+            return Response({"detail": "This university pass is available to university accounts only."}, status=status.HTTP_403_FORBIDDEN)
+        access_type = str(request.data.get("access_type") or PaymentTransaction.AccessType.MONTHLY).strip()
+        if access_type not in PaymentTransaction.ACTIVE_PLANS:
+            return Response({"detail": "Choose a valid university plan (monthly or 3-month)."}, status=status.HTTP_400_BAD_REQUEST)
+        selected_course = "all"
 
-        base_amount = config.all_access_price if access_type == PaymentTransaction.AccessType.ALL_ACCESS else config.single_course_price
+        base_amount = config.price_for_plan(access_type)
         if base_amount < 1:
             logger.error("University access price is invalid for plan %s", access_type)
             return Response({"detail": "This university access plan is temporarily unavailable. Please contact Seomtorch support."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
@@ -185,7 +173,8 @@ class InitializePaymentView(APIView):
             valid, reason = discount.is_valid_for(access_type)
             if not valid:
                 return Response({"detail": reason}, status=status.HTTP_400_BAD_REQUEST)
-            if discount.discounted_price <= 0 or discount.discounted_price >= base_amount:
+            candidate_price = discount.compute_final_price(base_amount)
+            if candidate_price <= 0 or candidate_price >= base_amount:
                 return Response({"detail": "This code is not configured with a valid reduced price."}, status=status.HTTP_400_BAD_REQUEST)
             if discount.max_uses:
                 pending = PaymentTransaction.objects.filter(discount_code=discount, status=PaymentTransaction.Status.PENDING).count()
@@ -195,14 +184,14 @@ class InitializePaymentView(APIView):
                 existing_org = PartnerStudentMembership.objects.filter(user=request.user).values_list("organization_id", flat=True).first()
                 if existing_org and existing_org != discount.partner_organization_id:
                     return Response({"detail": "Your account is already linked to another partner institution."}, status=status.HTTP_409_CONFLICT)
-            amount = discount.discounted_price
+            amount = candidate_price
 
         membership = PartnerStudentMembership.objects.select_related("organization").filter(user=request.user).first()
         partner_organization = membership.organization if membership else (discount.partner_organization if discount and discount.partner_organization_id else None)
         partner_source = membership.attribution_source if membership else (
             PartnerStudentMembership.AttributionSource.DISCOUNT_CODE if discount and discount.partner_organization_id else ""
         )
-        partner_commission = min(partner_organization.commission_amount, amount) if partner_organization else 0
+        partner_commission = partner_organization.calculate_commission(amount) if partner_organization else 0
 
         reference = f"seom_{int(timezone.now().timestamp())}_{uuid.uuid4().hex[:8]}"
 
@@ -228,7 +217,7 @@ class InitializePaymentView(APIView):
                 "amount": amount,
                 "access_type": access_type,
                 "course_code": selected_course,
-                "semester_end_date": config.semester_end_date.isoformat(),
+                "duration_days": PaymentTransaction.PLAN_DURATION_DAYS.get(access_type),
                 "discount_code": discount.code if discount else None,
                 "partner_organization_id": partner_organization.pk if partner_organization else None,
                 "partner_commission_amount": partner_commission,
@@ -267,7 +256,7 @@ class VerifyPaymentView(APIView):
         except PaymentTransaction.DoesNotExist:
             return Response({"detail": "Transaction not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        if tx.access_type not in {PaymentTransaction.AccessType.ALL_ACCESS, PaymentTransaction.AccessType.SINGLE_COURSE} or tx.amount <= 0:
+        if tx.access_type not in PaymentTransaction.ALL_VALID_PLANS or tx.amount <= 0:
             return Response({"detail": "This legacy transaction cannot unlock current university access."}, status=status.HTTP_410_GONE)
 
         if tx.status == PaymentTransaction.Status.SUCCESS:
@@ -372,7 +361,7 @@ class PaystackWebhookView(APIView):
                         customer_email = str((data.get("customer") or {}).get("email") or "").strip().lower()
                         valid_payment = (
                             str(data.get("reference") or "") == tx.reference
-                            and tx.access_type in {PaymentTransaction.AccessType.ALL_ACCESS, PaymentTransaction.AccessType.SINGLE_COURSE}
+                            and tx.access_type in PaymentTransaction.ALL_VALID_PLANS
                             and str(data.get("currency") or "").upper() == "NGN"
                               and isinstance(data.get("amount"), int)
                               and not isinstance(data.get("amount"), bool)
