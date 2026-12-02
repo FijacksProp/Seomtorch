@@ -8,6 +8,7 @@ import { mountBuddyChat, unmountBuddyChat } from "./buddy-chat.js";
 import { challengeAnalysisPanel, challengeHubPage, challengeComposerPage, challengeDetailPage, challengeSetupSummary } from "./challenges-ui.js";
 import { cancelPostPracticeFeedback, closeStudentDialogs, eligibleForUniversityOffer, maybeShowUniversityIntroduction, openStudentDialog, schedulePostPracticeFeedback, showFeedbackPanel } from "./student-engagement.js";
 import { landingNavigation, landingPage } from "./landing-page.js";
+import { bindPolicyTriggers, policyConsentMarkup } from "./legal-policies.js";
 const SUBJECTS = [
   { id: "agricultural-science", name: "Agricultural Science", description: "Crop production, soil science, animal husbandry, agricultural economics and extension" },
   { id: "biology", name: "Biology", description: "JAMB cell biology, physiology, ecology, genetics and evolution" },
@@ -1157,6 +1158,7 @@ function renderPublicLanding() {
     const [, portal, mode] = action.match(/^(aspirant|university)-(register|signin)$/) || [];
     if (portal) openPublicAuth(mode === "register" ? "register" : "signin", portal);
   }));
+  bindPolicyTriggers(app);
   const menu = app.querySelector(".landing-menu-toggle");
   const nav = app.querySelector(".landing-nav");
   const header = app.querySelector(".landing-header");
@@ -1337,6 +1339,7 @@ function renderMath(html) {
 }
 
 function bindShell() {
+  bindPolicyTriggers(app);
   document.querySelectorAll("[data-verify-account]").forEach(button => button.addEventListener("click", () => { route = "email-verification"; renderEmailApproval(); }));
   document.querySelectorAll("[data-open-feedback]").forEach(button => button.addEventListener("click", () => showFeedbackPanel({ api, token: authToken, escapeHtml })));
   document.querySelectorAll("[data-view-course-plans]").forEach(button => button.addEventListener("click", () => showUpgradeModal({ trigger: "portal_plans_link" })));
@@ -3060,6 +3063,7 @@ function renderProfile(filter = "") {
             <div class='profile-disclosure-body'><div class='search-wrap'><svg viewBox='0 0 24 24' aria-hidden='true'><circle cx='11' cy='11' r='7'/><path d='m16 16 5 5'/></svg><input type='search' id='faq-search' value='${escapeHtml(filter)}' placeholder='Search help topics' aria-label='Search help topics'></div><div id='faq-results'>${faqResultsHtml}</div></div>
           </details>
           <div class='profile-action-row'><div><strong>Send feedback</strong><small>Share a suggestion or report an issue privately.</small></div><button type='button' class='profile-text-link' data-open-feedback>Share your thoughts <span aria-hidden='true'>→</span></button></div>
+          <div class='profile-action-row'><div><strong>Legal &amp; Policies</strong><small>Terms &amp; Conditions, Refund Policy, and Privacy Policy.</small></div><div class='profile-policy-links'><button type='button' class='profile-text-link' data-open-policy='terms'>Terms</button><button type='button' class='profile-text-link' data-open-policy='refund'>Refund Policy</button><button type='button' class='profile-text-link' data-open-policy='privacy'>Privacy</button></div></div>
           <div class='profile-action-row'><div><strong>Install Seomtorch</strong><small>Keep your study space close on this device.</small></div>${isStandalone() ? '<span class="profile-status-pill verified"><i aria-hidden="true"></i>Installed</span>' : '<button type="button" class="profile-text-link" data-install-app>Install app <span aria-hidden="true">→</span></button>'}</div>
         </div>
       </section>
@@ -6452,17 +6456,30 @@ function showLegacyUpgradeModal(options = {}) {
           <li><span class="check">✓</span> University challenges and other paid features</li>
         </ul>
         ${userAccessData?.access_status === "preview" ? `<p class="muted">Your ${samplePercentage}% preview lasts until ${escapeHtml(userAccessData.limited_access_expires_at ? new Date(userAccessData.limited_access_expires_at).toLocaleDateString() : `the end of your ${previewDays}-day period`)}. After that, a 5% sample remains available.</p>` : userAccessData?.access_status === "sample" ? `<p class="muted">Your ${previewDays}-day preview has ended. You can keep using a 5% sample, or get the pass for full access.</p>` : ""}
-        <button type="button" class="button accent" id="upgrade-checkout-btn" style="width:100%;padding:14px;font-size:15px;font-weight:800;">Pay ₦${Number(subscriptionConfig?.all_access_price || 3000).toLocaleString()} with Paystack →</button>
+        ${policyConsentMarkup("upgrade-accept-policies-legacy")}
+        <button type="button" class="button accent" id="upgrade-checkout-btn" disabled style="width:100%;padding:14px;font-size:15px;font-weight:800;">Pay ₦${Number(subscriptionConfig?.all_access_price || 3000).toLocaleString()} with Paystack →</button>
         <div class="upgrade-security-badge"><span>Secured and verified by Paystack</span></div>
       </article>
     </div>`;
   document.body.appendChild(backdrop);
+  bindPolicyTriggers(backdrop);
+
+  const consentCheckbox = backdrop.querySelector("#upgrade-accept-policies-legacy");
+  const checkoutBtn = backdrop.querySelector("#upgrade-checkout-btn");
+  consentCheckbox?.addEventListener("change", () => {
+    if (checkoutBtn) checkoutBtn.disabled = !consentCheckbox.checked;
+  });
 
   const close = () => backdrop.remove();
   backdrop.querySelector("#upgrade-modal-close")?.addEventListener("click", close);
   backdrop.addEventListener("click", event => { if (event.target === backdrop) close(); });
   backdrop.querySelector("#upgrade-checkout-btn")?.addEventListener("click", async event => {
     const button = event.currentTarget;
+    if (!consentCheckbox?.checked) {
+      showToast("Please accept the Terms & Conditions and Refund Policy first.");
+      consentCheckbox?.focus();
+      return;
+    }
     if (!authToken) {
       close();
       showToast("Sign in to purchase the university semester pass.");
@@ -6539,10 +6556,12 @@ function showUpgradeModal(options = {}) {
       <label class="upgrade-course-field" id="upgrade-course-field" ${startsSingle ? "" : "hidden"}>Choose a course<select id="upgrade-course-select">${courseOptions || `<option value="${escapeHtml(initialCourse?.code || options.courseCode || "")}">${escapeHtml(initialCourse?.code || options.courseCode || "Choose course")}</option>`}</select></label>
       <div class="upgrade-discount-row"><label for="upgrade-discount-code">Discount code <span>(optional)</span></label><div><input id="upgrade-discount-code" type="text" autocomplete="off" maxlength="40" placeholder="Enter code"><button type="button" class="button outline small" id="upgrade-validate-code">Apply</button></div><p id="upgrade-discount-message" aria-live="polite"></p></div>
       <p class="upgrade-access-note">Free preview: 20% for the period set by Seomtorch, then a 5% sample remains. Your history and progress are always retained.</p>
-      <button type="button" class="button accent" id="upgrade-checkout-btn" style="width:100%;padding:14px;font-size:15px;font-weight:800;"></button>
+      ${policyConsentMarkup("upgrade-accept-policies")}
+      <button type="button" class="button accent" id="upgrade-checkout-btn" disabled style="width:100%;padding:14px;font-size:15px;font-weight:800;"></button>
       <div class="upgrade-security-badge"><span>Payment secured and verified by Paystack</span></div>
     </div>`;
   document.body.appendChild(backdrop);
+  bindPolicyTriggers(backdrop);
 
   let plan = startsSingle ? "single_course" : "all_access";
   let validatedCode = null;
@@ -6550,7 +6569,11 @@ function showUpgradeModal(options = {}) {
   const courseSelect = backdrop.querySelector("#upgrade-course-select");
   const codeInput = backdrop.querySelector("#upgrade-discount-code");
   const codeMessage = backdrop.querySelector("#upgrade-discount-message");
+  const consentCheckbox = backdrop.querySelector("#upgrade-accept-policies");
   const checkoutButton = backdrop.querySelector("#upgrade-checkout-btn");
+  consentCheckbox?.addEventListener("change", () => {
+    checkoutButton.disabled = !consentCheckbox.checked;
+  });
   const amountForPlan = () => validatedCode?.amount || (plan === "all_access" ? allPrice : singlePrice);
   const updatePlan = () => {
     backdrop.querySelectorAll("[data-plan]").forEach(card => {
@@ -6599,6 +6622,7 @@ function showUpgradeModal(options = {}) {
   updatePlan();
 
   checkoutButton.addEventListener("click", async () => {
+    if (!consentCheckbox?.checked) { showToast("Please accept the Terms & Conditions and Refund Policy first."); consentCheckbox?.focus(); return; }
     if (!authToken) { close(); showToast("Sign in to purchase university access."); return; }
     if (plan === "single_course" && !courseSelect?.value) { showToast("Choose a course first."); return; }
     checkoutButton.disabled = true;

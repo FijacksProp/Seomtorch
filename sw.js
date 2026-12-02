@@ -1,8 +1,9 @@
-const CACHE = "seomtorch-v163";
+const CACHE = "seomtorch-v165";
 const APP_ASSETS = [
   "./",
   "index.html",
   "assets/bootstrap.js?v=133",
+  "legal-policies.js",
   "liquid-dot-grid.js",
   "home-ui.js",
   "home.css",
@@ -152,7 +153,7 @@ self.addEventListener("fetch", event => {
 
   // Fetch application code and configuration first so deployments reach users
   // promptly, with the existing cache retained as an offline fallback.
-  if (["/", "/index.html", "/account-security.css", "/account-security-ui.js", "/styles.css", "/home.css", "/loader.css", "/home-ui.js", "/assets/bootstrap.js", "/liquid-dot-grid.js", "/community.css", "/challenges.css", "/challenges-ui.js", "/app.js", "/api-client.js", "/community-ui.js", "/buddy-chat.js", "/student-engagement.js", "/config.js", "/sw.js", "/manifest.webmanifest", "/data/manifest.json"].includes(url.pathname) || url.pathname === "/email-change-ui.js" || isKaTeX) {
+  if (["/", "/index.html", "/account-security.css", "/account-security-ui.js", "/styles.css", "/home.css", "/loader.css", "/home-ui.js", "/assets/bootstrap.js", "/legal-policies.js", "/liquid-dot-grid.js", "/community.css", "/challenges.css", "/challenges-ui.js", "/app.js", "/api-client.js", "/community-ui.js", "/buddy-chat.js", "/student-engagement.js", "/config.js", "/sw.js", "/manifest.webmanifest", "/data/manifest.json"].includes(url.pathname) || url.pathname === "/email-change-ui.js" || isKaTeX) {
     event.respondWith(fetch(event.request, { cache: "no-cache" }).then(response => {
       const copy = response.clone();
       caches.open(CACHE).then(cache => cache.put(event.request, copy));
