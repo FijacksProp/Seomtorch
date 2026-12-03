@@ -68,17 +68,25 @@ const doneFloating = renderDailyTasksFloating({
   isUniversity: false,
   hidden: false,
 });
-assert.ok(doneFloating.includes("is-collapsed-done"));
-assert.ok(doneFloating.includes("Tasks Done"));
-assert.ok(!doneFloating.includes("daily-tasks-drawer"));
+assert.equal(doneFloating, "");
 
-const profileSummary = renderProfileDailyTasksSummary({
+const profileSummaryClosed = renderProfileDailyTasksSummary({
   tasksData: { ...samplePayload, all_completed: true, bonus_total: 1, bonus_completed: 1 },
   isUniversity: false,
   loading: false,
 });
-assert.ok(profileSummary.includes("profile-daily-tasks-summary"));
-assert.ok(profileSummary.includes("All done"));
+assert.ok(profileSummaryClosed.includes("profile-daily-tasks-summary"));
+assert.ok(profileSummaryClosed.includes("profile-daily-tasks-details"));
+assert.ok(profileSummaryClosed.includes("All done"));
+assert.ok(!profileSummaryClosed.includes('profile-disclosure" open'));
+
+const profileSummaryOpen = renderProfileDailyTasksSummary({
+  tasksData: { ...samplePayload, all_completed: true, bonus_total: 1, bonus_completed: 1 },
+  isUniversity: false,
+  loading: false,
+  open: true,
+});
+assert.ok(profileSummaryOpen.includes('profile-disclosure" open'));
 
 const aspLocal = evaluateLocalDailyTasks({ track: "aspirant", attempts: [], completedTests: [] });
 assert.equal(aspLocal.track, "aspirant");

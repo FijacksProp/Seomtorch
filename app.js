@@ -179,6 +179,7 @@ let badgeCelebrationKnown = new Set();
 let dailyTasksData = null;
 let dailyTasksLoading = false;
 let dailyTasksDrawerOpen = false;
+let profileDailyTasksOpen = false;
 let dailyTasksLoadedMode = null;
 let dailyTasksRequestToken = 0;
 const reportedStudyBlocksToday = new Set();
@@ -245,6 +246,10 @@ function handleDailyTaskNavigation(button) {
 }
 
 function bindProfileDailyTasksSection() {
+  const details = document.querySelector("#profile-daily-tasks-summary .profile-daily-tasks-details");
+  details?.addEventListener("toggle", () => {
+    profileDailyTasksOpen = details.open;
+  });
   document.querySelectorAll("#profile-daily-tasks-summary .daily-task-go").forEach(btn => {
     btn.addEventListener("click", () => handleDailyTaskNavigation(btn));
   });
@@ -257,6 +262,7 @@ function bindDailyTasksDock() {
   fab?.addEventListener("click", () => {
     if (fab.dataset.openProfileTasks === "1") {
       dailyTasksDrawerOpen = false;
+      profileDailyTasksOpen = true;
       route = "profile";
       render();
       requestAnimationFrame(() => {
@@ -297,6 +303,7 @@ function updateDailyTasksDock() {
       tasksData: dailyTasksData,
       isUniversity: getActiveMode() === "university",
       loading: dailyTasksLoading,
+      open: profileDailyTasksOpen,
     });
     bindProfileDailyTasksSection();
   }
@@ -3267,7 +3274,7 @@ function renderProfile(filter = "") {
         <div class='profile-level-foot'><span>${xp.levelProgress} / 250 XP toward your next level</span><span>Keep practising to move up</span></div>
       </section>
 
-      ${renderProfileDailyTasksSummary({ tasksData: dailyTasksData, isUniversity: activeMode === "university", loading: dailyTasksLoading })}
+      ${renderProfileDailyTasksSummary({ tasksData: dailyTasksData, isUniversity: activeMode === "university", loading: dailyTasksLoading, open: profileDailyTasksOpen })}
 
       <section class='profile-design-panel profile-academic-panel'>
         <div class='profile-design-section-heading'><div><h2>Academic Profile</h2><p>These details help tailor your study space.</p></div><span class='profile-portal-badge'>${activePortalTitle}</span></div>

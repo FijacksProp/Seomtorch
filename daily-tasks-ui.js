@@ -517,15 +517,7 @@ export function renderDailyTasksFloating({ tasksData, open = false, isUniversity
   const trackLabel = isUniversity ? "University Quests" : "Aspirant Quests";
 
   if (allCompleted) {
-    return `
-      <div id="daily-tasks-dock" class="daily-tasks-dock is-collapsed-done">
-        <button type="button" id="daily-tasks-fab" class="daily-tasks-fab is-done" data-open-profile-tasks="1" aria-label="All daily tasks complete. View summary in Profile">
-          <span class="daily-tasks-fab-icon" aria-hidden="true">✓</span>
-          <span class="daily-tasks-fab-label">Tasks Done</span>
-          <span class="daily-tasks-fab-pill">Summary →</span>
-        </button>
-      </div>
-    `;
+    return "";
   }
 
   let pillStatus = "Loading…";
@@ -574,7 +566,7 @@ export function renderDailyTasksFloating({ tasksData, open = false, isUniversity
   `;
 }
 
-export function renderProfileDailyTasksSummary({ tasksData, isUniversity = false, loading = false }) {
+export function renderProfileDailyTasksSummary({ tasksData, isUniversity = false, loading = false, open = false }) {
   const tasks = Array.isArray(tasksData?.tasks) ? tasksData.tasks : [];
   const coreTotal = Number(tasksData?.core_total || 0);
   const coreDone = Number(tasksData?.core_completed || 0);
@@ -582,36 +574,44 @@ export function renderProfileDailyTasksSummary({ tasksData, isUniversity = false
   const totalDone = Number(tasksData?.total_completed || 0);
   const allCompleted = Boolean(tasksData?.all_completed || (tasks.length && tasks.some(t => t.is_bonus) && tasks.every(t => t.completed)));
   const xpEarnedToday = tasks.filter(t => t.completed).reduce((sum, t) => sum + (Number(t.reward_xp) || 0), 0);
-  const trackLabel = isUniversity ? "University Daily Tasks" : "Aspirant Daily Tasks";
+  const trackLabel = isUniversity ? "University" : "Aspirant";
+
+  let subText = `${trackLabel} · 1–6 tasks daily + 1 bonus`;
+  if (loading && !tasks.length) {
+    subText = `${trackLabel} · Loading today’s tasks…`;
+  } else if (tasks.length) {
+    subText = `${trackLabel} · ${totalDone} of ${tasks.length} completed · +${xpEarnedToday} XP claimed`;
+  }
+
+  let pillText = "0/0";
+  if (loading && !tasks.length) pillText = "Loading…";
+  else if (allCompleted) pillText = "All done ✓";
+  else pillText = `${coreDone}/${coreTotal}${bonusDone ? " + Bonus ✓" : ""}`;
 
   return `
     <section id="profile-daily-tasks-summary" class="profile-design-panel profile-daily-tasks-panel" aria-labelledby="profile-daily-tasks-heading">
-      <div class="profile-design-section-heading">
-        <div>
-          <h2 id="profile-daily-tasks-heading">Today’s Daily Tasks</h2>
-          <p>${escapeHtml(trackLabel)} · 1–6 tasks daily plus 1 bonus quest.</p>
+      <details class="profile-daily-tasks-details profile-disclosure"${open ? " open" : ""}>
+        <summary class="profile-daily-tasks-summary-row">
+          <div>
+            <strong id="profile-daily-tasks-heading">Today’s Daily Tasks</strong>
+            <small>${escapeHtml(subText)}</small>
+          </div>
+          <div class="profile-daily-tasks-summary-right">
+            <span class="profile-tasks-status-pill${allCompleted ? " is-complete" : ""}">${escapeHtml(pillText)}</span>
+            <span class="profile-detail-action">Tasks <i aria-hidden="true"></i></span>
+          </div>
+        </summary>
+        <div class="profile-disclosure-body profile-daily-tasks-body">
+          <div class="profile-daily-tasks-grid">
+            ${loading && !tasks.length
+              ? '<p class="daily-tasks-empty">Preparing today’s task summary…</p>'
+              : tasks.length
+                ? tasks.map(renderTaskCard).join("")
+                : '<p class="daily-tasks-empty">Your daily tasks will appear here as soon as you start studying today.</p>'
+            }
+          </div>
         </div>
-        <span class="profile-tasks-status-pill${allCompleted ? " is-complete" : ""}">
-          ${loading && !tasks.length
-            ? "Loading…"
-            : allCompleted
-              ? "All done ✓"
-              : `${coreDone}/${coreTotal} core${bonusDone ? " + Bonus ✓" : ""}`
-          }
-        </span>
-      </div>
-      <div class="profile-daily-tasks-meta">
-        <span><strong>${totalDone}</strong> task${totalDone === 1 ? "" : "s"} completed today</span>
-        <span><strong>+${xpEarnedToday} XP</strong> auto-claimed to your level</span>
-      </div>
-      <div class="profile-daily-tasks-grid">
-        ${loading && !tasks.length
-          ? '<p class="daily-tasks-empty">Preparing today’s task summary…</p>'
-          : tasks.length
-            ? tasks.map(renderTaskCard).join("")
-            : '<p class="daily-tasks-empty">Your daily tasks will appear here as soon as you start studying today.</p>'
-        }
-      </div>
+      </details>
     </section>
   `;
 }
