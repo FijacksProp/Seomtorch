@@ -615,6 +615,9 @@ let communityOwnerId = null;
 let communityRequestNonce = 0;
 let communitySearchResults = [];
 let communitySearchQuery = "";
+let communityFindFilter = "all";
+let communityFindSuggestions = [];
+let communitySuggestionsLoaded = false;
 let communitySearching = false;
 let communityLoading = false;
 
@@ -633,10 +636,11 @@ async function loadCommunityData(force = false) {
   communityLoading = true;
   communityNetworkData ||= getCachedCommunityNetwork();
   communityLeaderboardData ||= getCachedCommunityLeaderboard();
-  const [net, board, inbox] = await Promise.all([
+  const [net, board, inbox, suggestions] = await Promise.all([
     api.communityNetwork(token).catch(() => null),
     api.communityLeaderboard(token).catch(() => null),
     api.buddyInbox(token).catch(() => null),
+    api.communitySuggestions(token).catch(() => null),
   ]);
   if (token !== authToken || owner !== currentUser?.public_id || requestId !== communityRequestNonce) return;
   communityLoaded = true;
@@ -651,22 +655,35 @@ async function loadCommunityData(force = false) {
     try { localStorage.setItem("seomtorch-community-leaderboard:" + owner, JSON.stringify(board)); } catch {}
   }
   if (inbox) communityInboxData = inbox;
+  if (suggestions?.results) {
+    communityFindSuggestions = suggestions.results;
+    communitySuggestionsLoaded = true;
+  }
   if (route === "buddies" && (communityActiveTab !== "messages" || !document.querySelector("#buddy-messenger"))) renderBuddies();
   if (route === "profile") renderProfile();
 }
 
+function patchCommunityDiscoveryFollowState(publicId, nextState) {
+  const isMutual = nextState === "mutual";
+  const applyPatch = list => list.map(s => (s.public_id === publicId ? { ...s, follow_state: nextState, is_mutual: isMutual } : s));
+  communitySearchResults = applyPatch(communitySearchResults);
+  communityFindSuggestions = applyPatch(communityFindSuggestions);
+}
+
 async function handleFollowStudent(publicId, studentName = "") {
+  if (localDemoMode && !authToken) {
+    const current = [...communitySearchResults, ...communityFindSuggestions].find(s => s.public_id === publicId);
+    const becomesMutual = current?.follow_state === "followed_by";
+    patchCommunityDiscoveryFollowState(publicId, becomesMutual ? "mutual" : "following");
+    showToast(becomesMutual ? `You and ${studentName || publicId} are now buddies.` : `Followed ${studentName || publicId}`);
+    if (route === "buddies") renderBuddies();
+    return;
+  }
   if (!authToken) return;
   try {
     const res = await api.followUser(authToken, publicId);
     showToast(res.is_mutual ? `You and ${studentName || publicId} are now buddies.` : `Followed ${studentName || publicId}`);
-    // Also update any search results immediately
-    communitySearchResults = communitySearchResults.map(s => {
-      if (s.public_id === publicId) {
-        return { ...s, follow_state: res.is_mutual ? "mutual" : "following" };
-      }
-      return s;
-    });
+    patchCommunityDiscoveryFollowState(publicId, res.is_mutual ? "mutual" : "following");
     await loadCommunityData(true);
   } catch (err) {
     showToast(err.message || "Failed to follow student");
@@ -696,19 +713,19 @@ function removeLocalCommunityConnection(publicId, blocked = false) {
 }
 
 async function handleUnfollowStudent(publicId, studentName = "") {
+  if (localDemoMode && !authToken) {
+    patchCommunityDiscoveryFollowState(publicId, "none");
+    showToast(`Unfollowed ${studentName || publicId}`);
+    if (route === "buddies") renderBuddies();
+    return;
+  }
   if (!authToken) return;
   try {
     await api.unfollowUser(authToken, publicId);
     removeLocalCommunityConnection(publicId);
     showToast(`Unfollowed ${studentName || publicId}`);
-    // Also update any search results immediately
-    communitySearchResults = communitySearchResults.map(s => {
-      if (s.public_id === publicId) {
-        const followsYou = communityNetworkData?.followers?.some(item => item.public_id === publicId);
-        return { ...s, follow_state: followsYou ? "followed_by" : "none" };
-      }
-      return s;
-    });
+    const followsYou = communityNetworkData?.followers?.some(item => item.public_id === publicId);
+    patchCommunityDiscoveryFollowState(publicId, followsYou ? "followed_by" : "none");
     await loadCommunityData(true);
   } catch (err) {
     showToast(err.message || "Failed to unfollow");
@@ -4284,13 +4301,25 @@ function localPreviewChatApi() {
 
 function renderBuddies() {
   if (!communityLoaded && authToken && !communityLoading) loadCommunityData();
+  else if (communityActiveTab === "find" && authToken && !communitySuggestionsLoaded && !communityLoading) {
+    communitySuggestionsLoaded = true;
+    api.communitySuggestions(authToken).then(data => {
+      if (data?.results) {
+        communityFindSuggestions = data.results;
+        if (route === "buddies" && communityActiveTab === "find") renderBuddies();
+      }
+    }).catch(() => { communitySuggestionsLoaded = false; });
+  }
   unmountBuddyChat();
   const net = communityNetworkData || getCachedCommunityNetwork() || { counts: {}, buddies: [], followers: [], following: [] };
   const leaderboard = (communityLeaderboardData || getCachedCommunityLeaderboard())?.leaderboard || [];
   app.innerHTML = shell(communityPage({
     university: getActiveMode() === "university",
     net, leaderboard, tab: communityActiveTab, query: communitySearchQuery,
-    results: communitySearchResults, searching: communitySearching, loading: communityLoading,
+    results: communitySearchResults, suggestions: communityFindSuggestions, findFilter: communityFindFilter,
+    myDepartment: currentUser?.university_profile?.department || "",
+    myUniversity: currentUser?.university_profile?.university_name || "",
+    searching: communitySearching, loading: communityLoading,
     error: communityError, myId: currentUser?.public_id || "", unread: communityInboxData?.unread || 0,
     hasPhone: Boolean(currentUser?.phone_number), canPickContacts: "contacts" in navigator && "ContactsManager" in window, escapeHtml, getAvatarSrc, buddyInitials,
   }));
@@ -4427,6 +4456,13 @@ function bindBuddies() {
     const token = authToken;
     communitySearchQuery = query; communitySearching = true; communitySearchResults = [];
     renderBuddies();
+    if (localDemoMode && !token) {
+      const needle = query.toLowerCase();
+      communitySearchResults = communityFindSuggestions.filter(s => `${s.username} ${s.public_id} ${s.study_focus || ""} ${s.department || ""}`.toLowerCase().includes(needle));
+      communitySearching = false;
+      if (route === "buddies") renderBuddies();
+      return;
+    }
     try {
       const response = await api.communitySearch(token, query);
       if (token === authToken && query === communitySearchQuery) communitySearchResults = response.results || [];
@@ -4438,6 +4474,25 @@ function bindBuddies() {
       }
     }
   });
+  document.querySelector("#input-community-search")?.addEventListener("input", event => {
+    if (!event.target.value.trim() && communitySearchQuery) {
+      communitySearchQuery = "";
+      communitySearchResults = [];
+      renderBuddies();
+    }
+  });
+  document.querySelectorAll("[data-find-filter]").forEach(button => button.addEventListener("click", () => {
+    communityFindFilter = button.dataset.findFilter || "all";
+    renderBuddies();
+  }));
+  document.querySelectorAll("[data-copy-id-trigger]").forEach(button => button.addEventListener("click", async () => {
+    const id = currentUser?.public_id || "";
+    try { await navigator.clipboard.writeText(id); showToast("Student ID copied."); }
+    catch { showToast("Your Student ID: " + id); }
+  }));
+  document.querySelectorAll("[data-share-invite-trigger]").forEach(button => button.addEventListener("click", () => {
+    document.querySelector("#btn-share-my-id")?.click();
+  }));
   document.querySelector("#btn-scan-contacts")?.addEventListener("click", handleScanContacts);
   document.querySelector("#form-link-phone")?.addEventListener("submit", async event => {
     event.preventDefault();
@@ -4954,7 +5009,7 @@ async function prepareLocalUser(user) {
     communityOwnerId = user.public_id; communityRequestNonce++;
     communityNetworkData = null; communityLeaderboardData = null; communityInboxData = null;
     communityChatPeer = null; communityLoaded = false; communityLoading = false; communityError = "";
-    communitySearchResults = []; communitySearchQuery = ""; communitySearching = false; communityActiveTab = "buddies";
+    communitySearchResults = []; communitySearchQuery = ""; communityFindFilter = "all"; communityFindSuggestions = []; communitySuggestionsLoaded = false; communitySearching = false; communityActiveTab = "buddies";
     localStorage.removeItem("seomtorch-community-network"); localStorage.removeItem("seomtorch-community-leaderboard");
   }
   if (profile && profile.remoteId !== user.public_id) {
@@ -4988,7 +5043,7 @@ async function signOut() {
   universityIntroductionPending = false; subscriptionStateReady = false; subscriptionConfig = null;
   communityRequestNonce++; communityOwnerId = null;
   communityNetworkData = null; communityLeaderboardData = null; communityInboxData = null; communityChatPeer = null;
-  communityLoaded = false; communityLoading = false; communitySearchResults = []; communitySearchQuery = "";
+  communityLoaded = false; communityLoading = false; communitySearchResults = []; communitySearchQuery = ""; communityFindFilter = "all"; communityFindSuggestions = []; communitySuggestionsLoaded = false;
   try { await syncBookmarkQueue(); await api.logout(authToken); } catch {}
   userAccessData = { has_all_access: false, unlocked_courses: [], limited_access_active: false, limited_access_days_remaining: 0, limited_access_expires_at: null, access_percentage: 0, access_status: "not_applicable", semester_price: 3000, single_course_price: 1500, expires_at: null };
   await clearStore("profile"); await clearStore("attempts"); await clearStore("bookmarks"); await put("meta", { key: "bookmarkQueue", actions: [] }); await put("meta", { key: "completed_tests", list: [] });
@@ -6218,12 +6273,18 @@ function enableLocalDemoAccount() {
   challengesData = [];
   if (!communityNetworkData) {
     const previewBuddies = [
-      { public_id: "PREVW1", username: "Aisha M.", avatar: "scholar-female", xp: 120, level: 2, streak: 3, active_today: true, study_focus: mode === "university" ? "Human Anatomy" : "Mathematics · JAMB", is_mutual: true },
-      { public_id: "PREVW2", username: "Leo K.", avatar: "varsity-male", xp: 85, level: 1, streak: 0, active_today: false, study_focus: mode === "university" ? "Medical Physiology" : "Chemistry · JAMB", is_mutual: true },
-      { public_id: "PREVW3", username: "Elena R.", avatar: "medic-female", xp: 145, level: 2, streak: 5, active_today: true, study_focus: mode === "university" ? "Neuroanatomy" : "Physics · JAMB", is_mutual: true },
+      { public_id: "PREVW1", username: "Aisha M.", avatar: "scholar-female", xp: 120, level: 2, streak: 3, active_today: true, study_focus: mode === "university" ? "Human Anatomy" : "Mathematics · JAMB", university_name: "Lagos State University", department: "Anatomy", is_mutual: true },
+      { public_id: "PREVW2", username: "Leo K.", avatar: "varsity-male", xp: 85, level: 1, streak: 5, active_today: false, study_focus: mode === "university" ? "Medical Physiology" : "Chemistry · JAMB", university_name: "University of Ilorin", department: "Physiology", is_mutual: true },
+      { public_id: "PREVW3", username: "Elena R.", avatar: "medic-female", xp: 145, level: 2, streak: 5, active_today: true, study_focus: mode === "university" ? "Neuroanatomy" : "Physics · JAMB", university_name: "University of Ilorin", department: "Physiology", is_mutual: true },
     ];
     communityNetworkData = { counts: { buddies: 3, followers: 3, following: 3 }, buddies: previewBuddies, followers: [], following: [] };
     communityLeaderboardData = { leaderboard: [{ public_id: "LOCAL01", username: profile.name, avatar: profile.avatar, xp: profile.xp || 0, level: xpState().level, streak: profile.rhythm || 0, is_you: true }, ...previewBuddies] };
+    communityFindSuggestions = [
+      { public_id: "FIND01", username: "Zainab A.", avatar: "hijab-female", xp: 210, level: 3, streak: 3, active_today: true, study_focus: mode === "university" ? "Human Anatomy · 400L" : "Biology · JAMB", university_name: "Lagos State University", department: "Anatomy", follow_state: "followed_by" },
+      { public_id: "FIND02", username: "Tomi O.", avatar: "audio-male", xp: 165, level: 2, streak: 5, active_today: false, study_focus: mode === "university" ? "Medical Physiology · 400L" : "Chemistry · JAMB", university_name: "University of Ilorin", department: "Physiology", follow_state: "none" },
+      { public_id: "FIND03", username: "Chidi N.", avatar: "scholar-male", xp: 290, level: 3, streak: 5, active_today: true, study_focus: mode === "university" ? "Intro to Physiology" : "Physics · JAMB", university_name: "University of Ilorin", department: "Physiology", follow_state: "none" },
+    ];
+    communitySuggestionsLoaded = true;
   }
   achievementsData = { badges: [], earned_count: 0, total_count: 0 };
   progressData = {};

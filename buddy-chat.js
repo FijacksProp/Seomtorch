@@ -281,7 +281,7 @@ export function mountBuddyChat(root, { api, token, selectedPeer, escapeHtml: e, 
           <p class="chat-peer-status${online ? " is-online" : ""}"><i aria-hidden="true"></i>${online ? "online" : "offline"}</p>
         </div>
         <div class="chat-thread-actions">
-          ${onChallenge ? '<button type="button" class="button small chat-challenge-btn" data-chat-challenge>+ Challenge to practice</button>' : ""}
+          ${onChallenge ? '<button type="button" class="button small chat-challenge-btn" data-chat-challenge><span class="chat-challenge-full">+ Challenge to practice</span><span class="chat-challenge-short">+ Challenge</span></button>' : ""}
           <details class="circle-row-menu chat-thread-menu">
             <summary aria-label="Conversation options">
               <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>

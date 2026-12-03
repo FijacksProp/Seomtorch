@@ -62,6 +62,20 @@ test("connections and study board are opt-in views", () => {
   assert.ok(board.includes("not a measure of ability"));
 });
 
+test("find people shows small-avatar cards without cover photos and supports filters", () => {
+  const suggestions = [
+    { username: "Aisha M.", public_id: "AI0001", follow_state: "followed_by", active_today: true, department: "Anatomy", university_name: "Lagos State University", study_focus: "Human Anatomy", streak: 3 },
+    { username: "Leo K.", public_id: "LE0002", follow_state: "none", active_today: false, department: "Physiology", university_name: "University of Ilorin", study_focus: "Medical Physiology", streak: 5 },
+  ];
+  const html = communityPage({ ...base, tab: "find", suggestions, findFilter: "active", myDepartment: "Anatomy", myUniversity: "Lagos State University" });
+  assert.ok(html.includes("circle-find-card"));
+  assert.ok(html.includes("Aisha M."));
+  assert.ok(!html.includes("Leo K."), "Active filter should exclude offline students");
+  assert.ok(html.includes("Follow Back"));
+  assert.ok(html.includes("Share Your ID"));
+  assert.ok(!html.includes("cover-photo"));
+});
+
 test("semester pass introduction is limited to university users without full access", () => {
   const eligible = { user: { public_id: "ME1234" }, mode: "university", ready: true, access: { unlocked_courses: [] } };
   assert.equal(eligibleForUniversityOffer(eligible), true);

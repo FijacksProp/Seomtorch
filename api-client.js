@@ -97,6 +97,7 @@ export const api = {
   communityNetwork: token => request("/community/network/", { token }),
   communityLeaderboard: token => request("/community/leaderboard/", { token }),
   communitySearch: (token, query) => request(`/community/search/?q=${encodeURIComponent(query)}`, { token }),
+  communitySuggestions: token => request("/community/search/?suggested=1", { token }),
   // Private buddy conversations
   readBuddyMessages: (token, id, message_ids, options = {}) => request(`/community/messages/${encodeURIComponent(id)}/read/`, { ...options, token, method: "POST", body: { message_ids } }),
   buddyInbox: (token, options = {}) => request("/community/inbox/", { ...options, token }),

@@ -50,6 +50,9 @@ def _user_card(user, stats=None, is_mutual=None):
         "avatar": user.avatar or "",
         "gender": user.gender or "",
         "study_focus": study_focus,
+        "university_name": uni_prof.university_name if uni_prof else "",
+        "department": uni_prof.department if uni_prof else "",
+        "active_mode": mode or "aspirant",
     }
     if stats:
         card.update({
@@ -200,22 +203,30 @@ class SearchView(APIView):
 
     def get(self, request):
         raw_query = (request.query_params.get("q") or "").strip()
-        if len(raw_query) < 2:
-            return Response(
-                {"detail": "Search query must be at least 2 characters."},
-                status=status.HTTP_400_BAD_REQUEST,
+        suggested = request.query_params.get("suggested") == "1"
+        base_qs = User.objects.filter(is_active=True).exclude(
+            id__in=_blocked_ids(request.user)
+        ).select_related("learning_stats", "university_profile", "aspirant_profile")
+
+        if suggested and not raw_query:
+            results = base_qs.exclude(id=request.user.id).order_by("-learning_stats__xp", "username")[:12]
+        else:
+            if len(raw_query) < 2:
+                return Response(
+                    {"detail": "Search query must be at least 2 characters."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            clean_query = raw_query.strip()
+
+            # Keep directory discovery to public identifiers; do not expose names,
+            # email addresses, or phone numbers through a searchable endpoint.
+            q_filter = (
+                Q(public_id__iexact=clean_query)
+                | Q(username__icontains=clean_query)
+                | Q(university_profile__department__icontains=clean_query)
             )
-
-        clean_query = raw_query.strip()
-
-        # Keep directory discovery to public identifiers; do not expose names,
-        # email addresses, or phone numbers through a searchable endpoint.
-        q_filter = Q(public_id__iexact=clean_query) | Q(username__icontains=clean_query)
-
-        results = User.objects.filter(
-            q_filter,
-            is_active=True,
-        ).exclude(id__in=_blocked_ids(request.user)).select_related("learning_stats")[:25]
+            results = base_qs.filter(q_filter)[:25]
 
         # Determine follow state for each result
         following_ids = set(

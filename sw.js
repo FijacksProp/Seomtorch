@@ -1,4 +1,4 @@
-const CACHE = "seomtorch-v175";
+const CACHE = "seomtorch-v178";
 const APP_ASSETS = [
   "./",
   "index.html",
