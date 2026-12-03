@@ -9,6 +9,7 @@ import { challengeAnalysisPanel, challengeHubPage, challengeComposerPage, challe
 import { cancelPostPracticeFeedback, closeStudentDialogs, eligibleForUniversityOffer, maybeShowUniversityIntroduction, openStudentDialog, schedulePostPracticeFeedback, showFeedbackPanel } from "./student-engagement.js";
 import { landingNavigation, landingPage } from "./landing-page.js";
 import { bindPolicyTriggers, policyConsentMarkup } from "./legal-policies.js";
+import { evaluateLocalDailyTasks, recordLocalStudyEvent, renderDailyTasksFloating, shouldAutoPeekDailyTasks } from "./daily-tasks-ui.js";
 const SUBJECTS = [
   { id: "agricultural-science", name: "Agricultural Science", description: "Crop production, soil science, animal husbandry, agricultural economics and extension" },
   { id: "biology", name: "Biology", description: "JAMB cell biology, physiology, ecology, genetics and evolution" },
@@ -175,6 +176,209 @@ let progressData = null;
 let badgeCelebrationQueue = [];
 let badgeCelebrationActive = false;
 let badgeCelebrationKnown = new Set();
+let dailyTasksData = null;
+let dailyTasksLoading = false;
+let dailyTasksDrawerOpen = false;
+let dailyTasksLoadedMode = null;
+let dailyTasksRequestToken = 0;
+const reportedStudyBlocksToday = new Set();
+
+function syncXpIndicators() {
+  if (!profile) return;
+  const xp = xpState();
+  const xpPanel = document.querySelector(".xp-panel");
+  if (xpPanel) {
+    const strong = xpPanel.querySelector("strong");
+    const span = xpPanel.querySelector("span");
+    const bar = xpPanel.querySelector(".xp-track > i");
+    const small = xpPanel.querySelector("small");
+    if (strong) strong.textContent = `Level ${xp.level}`;
+    if (span) span.textContent = `${xp.xp} XP`;
+    if (bar) bar.style.width = `${xp.percent}%`;
+    if (small) small.textContent = `${xp.remaining} XP to next level`;
+  }
+  const topPill = document.querySelector(".top-xp-level-pill");
+  if (topPill) {
+    topPill.title = `Level ${xp.level} · ${xp.remaining} XP to next level`;
+    const label = topPill.querySelector(":scope > span");
+    const ringFill = topPill.querySelector(".circle-fill");
+    const ringNum = topPill.querySelector(".level-badge-number");
+    if (label) label.textContent = `Level ${xp.level} · ${xp.xp} XP`;
+    if (ringFill) ringFill.setAttribute("stroke-dasharray", `${Math.max(6, xp.percent)}, 100`);
+    if (ringNum) ringNum.textContent = String(xp.level);
+  }
+}
+
+function dailyTasksHidden() {
+  return (!authToken && !localDemoMode) || !currentUser || !profile || route === "session" || route === "email-verification" || route === "change-email";
+}
+
+function handleDailyTaskNavigation(button) {
+  const targetRoute = button.dataset.taskRoute || "practice";
+  const taskCode = button.dataset.taskCode || "";
+  const subject = button.dataset.taskSubject || "";
+  const mode = button.dataset.taskMode || "";
+  dailyTasksDrawerOpen = false;
+  if (targetRoute === "university") {
+    if (getActiveMode() !== "university") {
+      handleModeSwitch("university");
+      return;
+    }
+    route = "university";
+    if (!uniCourseId) uniRoute = "departments";
+    render();
+    return;
+  }
+  if (getActiveMode() !== "aspirant") {
+    handleModeSwitch("aspirant");
+    return;
+  }
+  if (taskCode === "asp_sprint_combo" && !dailySprintCompleted) {
+    route = "daily-sprint";
+    render();
+    return;
+  }
+  selectedSubject = subject || null;
+  if (mode === "timed") selectedPracticeMode = "timed";
+  route = "practice";
+  render();
+}
+
+function bindDailyTasksDock() {
+  const mount = document.querySelector("#daily-tasks-mount");
+  if (!mount) return;
+  mount.querySelector("#daily-tasks-fab")?.addEventListener("click", () => {
+    dailyTasksDrawerOpen = !dailyTasksDrawerOpen;
+    updateDailyTasksDock();
+    if (dailyTasksDrawerOpen && (!dailyTasksData || dailyTasksLoadedMode !== getActiveMode())) {
+      loadDailyTasks({ autoPeek: false, force: true });
+    }
+  });
+  mount.querySelector("#daily-tasks-close")?.addEventListener("click", () => {
+    dailyTasksDrawerOpen = false;
+    updateDailyTasksDock();
+  });
+  mount.querySelectorAll(".daily-task-go").forEach(btn => {
+    btn.addEventListener("click", () => handleDailyTaskNavigation(btn));
+  });
+}
+
+function updateDailyTasksDock() {
+  const mount = document.querySelector("#daily-tasks-mount");
+  if (!mount) return;
+  mount.innerHTML = renderDailyTasksFloating({
+    tasksData: dailyTasksData,
+    open: dailyTasksDrawerOpen,
+    isUniversity: getActiveMode() === "university",
+    hidden: dailyTasksHidden(),
+    loading: dailyTasksLoading,
+  });
+  bindDailyTasksDock();
+}
+
+function handleDailyTaskUpdates(payload) {
+  if (!payload) return;
+  const activeTrack = getActiveMode() === "university" ? "university" : "aspirant";
+  if (localDemoMode && profile && (payload.newly_completed || []).length) {
+    const bonusXp = payload.newly_completed.reduce((sum, item) => sum + (Number(item.reward_xp) || 0), 0);
+    if (bonusXp > 0) {
+      profile.xp = (Number(profile.xp) || 0) + bonusXp;
+      put("profile", profile).catch(() => {});
+      syncXpIndicators();
+    }
+  }
+  if (!payload.track || payload.track === activeTrack) {
+    dailyTasksData = payload;
+    dailyTasksLoadedMode = activeTrack;
+    updateDailyTasksDock();
+  }
+  for (const item of payload.newly_completed || []) {
+    showToast(`✓ Daily task complete: ${item.title} (+${item.reward_xp} XP)`);
+  }
+}
+
+function runLocalDailyTasks({ autoPeek = false } = {}) {
+  if (!localDemoMode || !currentUser) return null;
+  const track = getActiveMode() === "university" ? "university" : "aspirant";
+  const payload = evaluateLocalDailyTasks({ track, attempts, completedTests });
+  dailyTasksData = payload;
+  dailyTasksLoadedMode = track;
+  dailyTasksLoading = false;
+  if (autoPeek && shouldAutoPeekDailyTasks(payload) && !dailyTasksHidden()) {
+    dailyTasksDrawerOpen = true;
+  }
+  if ((payload.newly_completed || []).length) {
+    handleDailyTaskUpdates(payload);
+  } else {
+    updateDailyTasksDock();
+  }
+  return payload;
+}
+
+async function loadDailyTasks({ autoPeek = true, force = false } = {}) {
+  if (!currentUser) return;
+  if (localDemoMode) {
+    runLocalDailyTasks({ autoPeek });
+    return;
+  }
+  if (!authToken) return;
+  const track = getActiveMode() === "university" ? "university" : "aspirant";
+  if (!force && dailyTasksLoading && dailyTasksLoadedMode === track) return;
+  const token = authToken;
+  const reqId = ++dailyTasksRequestToken;
+  dailyTasksLoading = true;
+  updateDailyTasksDock();
+  try {
+    const data = await api.dailyTasks(token, track);
+    if (token !== authToken || reqId !== dailyTasksRequestToken) return;
+    if (data.stats) {
+      applyRemoteStats(data.stats);
+      await put("profile", profile).catch(() => {});
+      syncXpIndicators();
+    }
+    const { stats: _ignoredStats, ...tasksPayload } = data;
+    dailyTasksData = tasksPayload;
+    dailyTasksLoadedMode = track;
+    if (autoPeek && shouldAutoPeekDailyTasks(tasksPayload) && !dailyTasksHidden()) {
+      dailyTasksDrawerOpen = true;
+    }
+    if ((tasksPayload.newly_completed || []).length) {
+      handleDailyTaskUpdates(tasksPayload);
+    }
+  } catch {
+    // Non-critical if offline; dock preserves cached state
+  } finally {
+    if (reqId === dailyTasksRequestToken) {
+      dailyTasksLoading = false;
+      updateDailyTasksDock();
+    }
+  }
+}
+
+async function recordStudyTaskActivity(kind, itemKey) {
+  if (!kind || !itemKey) return;
+  if (localDemoMode) {
+    if (recordLocalStudyEvent(kind, itemKey)) runLocalDailyTasks({ autoPeek: false });
+    return;
+  }
+  if (!authToken) return;
+  const dedupeKey = `${kind}:${itemKey}:${new Date().toISOString().slice(0, 10)}`;
+  if (reportedStudyBlocksToday.has(dedupeKey)) return;
+  reportedStudyBlocksToday.add(dedupeKey);
+  const token = authToken;
+  try {
+    const response = await api.recordDailyTaskEvent(token, { kind, item_key: itemKey, track: "university" });
+    if (token !== authToken) return;
+    if (response.stats) {
+      applyRemoteStats(response.stats);
+      await put("profile", profile).catch(() => {});
+      syncXpIndicators();
+    }
+    if (response.daily_tasks) handleDailyTaskUpdates(response.daily_tasks);
+  } catch {
+    reportedStudyBlocksToday.delete(dedupeKey);
+  }
+}
 let uniRoute = "departments"; // departments | levels | courses | course | note
 let uniDeptId = null;
 let uniLevel = null;
@@ -558,6 +762,9 @@ async function performModeSwitch(targetMode) {
   localStorage.setItem("seomtorch-active-mode", targetMode);
   closeStudentDialogs();
   universityIntroductionPending = targetMode === "university";
+  dailyTasksData = null;
+  dailyTasksLoadedMode = null;
+  dailyTasksDrawerOpen = false;
   route = "home";
   if (targetMode === "university") {
     uniRoute = "departments";
@@ -568,6 +775,7 @@ async function performModeSwitch(targetMode) {
     selectedSubject = null;
   }
   render();
+  loadDailyTasks({ autoPeek: true, force: true });
 
   requestAnimationFrame(() => {
     const newShell = document.querySelector(".app-shell") || document.body;
@@ -1314,7 +1522,7 @@ function shell(content) {
       </div>
       <main id="main" class="${transitionClass}">${route !== "session" && eligibleForUniversityOffer(universityOfferOptions()) ? '<div class="course-access-note"><span><i aria-hidden="true"></i>University course access</span><button type="button" data-view-course-plans>View access plans <span aria-hidden="true">→</span></button></div>' : ""}${route !== "session" && route !== "profile" ? securityNotice(currentUser?.account_security) : ""}${content}</main>
     </div>
-  </div>${!isStandalone() && route !== "session" && route !== "profile" ? '<button class="pwa-install-fab" data-install-app>Install app</button>' : ""}`;
+  </div><div id="daily-tasks-mount">${renderDailyTasksFloating({ tasksData: dailyTasksData, open: dailyTasksDrawerOpen, isUniversity: mode === "university", hidden: dailyTasksHidden(), loading: dailyTasksLoading })}</div>${!isStandalone() && route !== "session" && route !== "profile" ? '<button class="pwa-install-fab" data-install-app>Install app</button>' : ""}`;
 }
 
 function escapeHtml(value = "") {
@@ -1353,6 +1561,7 @@ function bindShell() {
   document.querySelectorAll("#sidebar-calc-toggle, #session-calc-toggle, #mobile-calc-fab").forEach(btn => {
     btn.addEventListener("click", () => jambCalculator.toggle());
   });
+  bindDailyTasksDock();
 }
 
 async function installApp() {
@@ -1855,6 +2064,7 @@ async function submitConfirmedAnswer(questionIndex, shouldRender = true, syncNow
     profile.xp = (profile.xp || 0) + (correct ? 5 : 0);
     await put("profile", profile);
     await registerStudyDay();
+    if (localDemoMode) runLocalDailyTasks({ autoPeek: false });
   }
   saveActiveSession();
   if (shouldRender) render();
@@ -1905,6 +2115,7 @@ function recordCompletedSessionToHistory(session) {
       average_score: Math.round(completedTests.reduce((s, t) => s + (Number(t.score) || 0), 0) / completedTests.length)
     };
     put("profile", profile).catch(() => {});
+    if (localDemoMode) runLocalDailyTasks({ autoPeek: false });
   }
 }
 
@@ -1990,6 +2201,7 @@ async function finalizeSelectedAnswers(timedOut = false) {
         applyRemoteStats(result.stats);
         await put("profile", profile);
       }
+      if (result.daily_tasks) handleDailyTaskUpdates(result.daily_tasks);
     } catch (error) {
       if (activeSession !== session || authToken !== token) { hideLoadingOverlay(); return; }
       for (const index of selected) session.answers[index].submitting = false;
@@ -2045,6 +2257,7 @@ async function syncAttemptRecord(attempt) {
     await put("attempts", attempt);
     applyRemoteStats(response.stats); await put("profile", profile);
     handleEarnedBadges(response.badges_earned || []);
+    if (response.daily_tasks) handleDailyTaskUpdates(response.daily_tasks);
     return response;
   } catch (error) {
     if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 401 && error.fields?.code !== "email_verification_required") {
@@ -2332,7 +2545,9 @@ function renderResult() {
       progressData = null;
       await put("profile", profile);
       if (token !== authToken) return;
+      syncXpIndicators();
       handleEarnedBadges(response.badges_earned || []);
+      if (response.daily_tasks) handleDailyTaskUpdates(response.daily_tasks);
       offerPostPracticeFeedback(session, response.stats);
     }).catch(() => { session.reportedComplete = false; });
   }
@@ -4517,9 +4732,13 @@ async function finishSignIn(data) {
   localStorage.setItem("seomtorch-active-mode", currentUser.active_mode || "aspirant");
   await prepareLocalUser(currentUser);
   await loadSubscriptionState();
+  dailyTasksData = null;
+  dailyTasksLoadedMode = null;
+  dailyTasksDrawerOpen = false;
   universityIntroductionPending = true;
   await syncPendingAttempts();
   route = "home"; render();
+  loadDailyTasks({ autoPeek: true, force: true });
 }
 
 async function saveInitialAuthProfile(data, body) {
@@ -4667,7 +4886,7 @@ async function signOut() {
   userAccessData = { has_all_access: false, unlocked_courses: [], limited_access_active: false, limited_access_days_remaining: 0, limited_access_expires_at: null, access_percentage: 0, access_status: "not_applicable", semester_price: 3000, single_course_price: 1500, expires_at: null };
   await clearStore("profile"); await clearStore("attempts"); await clearStore("bookmarks"); await put("meta", { key: "bookmarkQueue", actions: [] }); await put("meta", { key: "completed_tests", list: [] });
   completedTests = [];
-  authToken = null; currentUser = null; profile = null; attempts = []; bookmarks = []; challengesData = null; achievementsData = null; progressData = null; selectedChallengeId = null; badgeCelebrationKnown.clear(); badgeCelebrationQueue = []; uniContentCache = {}; localStorage.removeItem("seomtorch-auth-token"); localStorage.removeItem("seomtorch-auth-user"); renderAuth();
+  authToken = null; currentUser = null; profile = null; attempts = []; bookmarks = []; challengesData = null; achievementsData = null; progressData = null; selectedChallengeId = null; badgeCelebrationKnown.clear(); badgeCelebrationQueue = []; uniContentCache = {}; dailyTasksData = null; dailyTasksLoadedMode = null; dailyTasksDrawerOpen = false; dailyTasksLoading = false; localStorage.removeItem("seomtorch-auth-token"); localStorage.removeItem("seomtorch-auth-user"); renderAuth();
 }
 
 
@@ -6117,6 +6336,7 @@ async function init() {
     if (localDemoMode) {
       enableLocalDemoAccount();
       render();
+      loadDailyTasks({ autoPeek: true, force: true });
     } else if (authToken && currentUser) {
       await prepareLocalUser(currentUser);
       const savedSession = restoreActiveSession();
@@ -6141,6 +6361,7 @@ async function init() {
     if (authenticated) {
       syncPendingAttempts();
       loadChallenges();
+      loadDailyTasks({ autoPeek: true });
     }
     window.addEventListener("online", async () => { if (authToken) { await syncPendingAttempts(); render(); } });
     window.addEventListener("offline", () => { if (route !== "session") render(); });
@@ -6197,6 +6418,7 @@ window.addEventListener("seomtorch-auth-expired", event => {
   clearInterval(sessionTimer); route = "home";
   clearTimeout(subscriptionExpiryTimer); subscriptionRequestSequence++;
   authToken = null; currentUser = null; subscriptionStateReady = false;
+  dailyTasksData = null; dailyTasksLoadedMode = null; dailyTasksDrawerOpen = false; dailyTasksLoading = false;
   uniContentCache = {}; universityIntroductionPending = false;
   localStorage.removeItem("seomtorch-auth-token"); localStorage.removeItem("seomtorch-auth-user");
   renderAuth();
@@ -7174,6 +7396,9 @@ async function renderUniNote() {
   app.innerHTML = uniShell(noteContainerHtml, breadcrumbs);
   bindShell();
   bindUniCrumbs(breadcrumbs);
+  if (uniNoteViewMode === "step" && activeBlock && (isNoteFullyUnlocked || unlockedNoteBlockIds.has(String(activeBlock.id)))) {
+    recordStudyTaskActivity("note_block_read", `${courseCode}:${uniNoteFile || "note"}:${activeBlock.id}`);
+  }
 
   // Bind Mode Toggle
   document.querySelector("#uni-mode-step")?.addEventListener("click", () => {
@@ -7274,6 +7499,10 @@ async function renderUniNote() {
         showUpgradeModal({ trigger: "locked_notebook_podcast", courseCode });
         return;
       }
+      if (uniNotePlayingBlockId !== blockId) {
+        recordStudyTaskActivity("audio_played", `${courseCode}:${blockId}`);
+        recordStudyTaskActivity("note_block_read", `${courseCode}:${uniNoteFile || "note"}:${blockId}`);
+      }
       toggleUniNoteAudio(blockId, textToSpeak);
     });
   });
@@ -7301,6 +7530,10 @@ async function renderUniNote() {
         return;
       }
       uniNoteRevealedMap[blockId] = !uniNoteRevealedMap[blockId];
+      if (uniNoteRevealedMap[blockId]) {
+        recordStudyTaskActivity("recall_checked", `${courseCode}:${blockId}`);
+        recordStudyTaskActivity("note_block_read", `${courseCode}:${uniNoteFile || "note"}:${blockId}`);
+      }
       render();
     });
   });

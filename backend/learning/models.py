@@ -238,6 +238,8 @@ class ActivityEvent(models.Model):
         CHALLENGE_RESPONDED = "challenge_responded", "Challenge responded"
         CHALLENGE_COMPLETED = "challenge_completed", "Challenge completed"
         CHALLENGE_ABANDONED = "challenge_abandoned", "Challenge abandoned"
+        DAILY_TASK_COMPLETED = "daily_task_completed", "Daily task completed"
+        STUDY_ACTIVITY = "study_activity", "Study activity"
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="activity_events")
     event_type = models.CharField(max_length=30, choices=Type.choices)
@@ -339,3 +341,36 @@ class ChallengeParticipant(models.Model):
     @property
     def accuracy(self):
         return round(self.correct_answers / self.challenge.question_count * 100) if self.challenge.question_count else 0
+
+
+class DailyTask(models.Model):
+    class Track(models.TextChoices):
+        ASPIRANT = "aspirant", "Aspirant"
+        UNIVERSITY = "university", "University"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="daily_tasks")
+    study_date = models.DateField(db_index=True)
+    track = models.CharField(max_length=16, choices=Track.choices)
+    slot_index = models.PositiveSmallIntegerField()
+    is_bonus = models.BooleanField(default=False)
+    task_code = models.CharField(max_length=60)
+    title = models.CharField(max_length=140)
+    description = models.CharField(max_length=240)
+    target_value = models.PositiveIntegerField(default=1)
+    progress_value = models.PositiveIntegerField(default=0)
+    reward_xp = models.PositiveSmallIntegerField(default=25)
+    metadata = models.JSONField(default=dict, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    xp_awarded_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("study_date", "slot_index")
+        constraints = [
+            models.UniqueConstraint(fields=("user", "study_date", "track", "slot_index"), name="unique_user_daily_task_slot"),
+        ]
+        indexes = [models.Index(fields=("user", "study_date", "track"))]
+
+    def __str__(self):
+        return f"{self.user.username} · {self.study_date} · {self.track} · {self.title}"

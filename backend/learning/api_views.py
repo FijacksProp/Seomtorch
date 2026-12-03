@@ -20,14 +20,24 @@ from .access import (
     user_can_access_questions,
     user_can_access_topic,
 )
-from .models import ActivityEvent, Attempt, Bookmark, ChallengeParticipant, PracticeSession, Question, Subject, Topic, UserStats, QuestionComment, QuestionReport
+from .daily_tasks import _lagos_day_bounds, evaluate_daily_tasks
+from .models import ActivityEvent, Attempt, Bookmark, ChallengeParticipant, DailyTask, PracticeSession, Question, Subject, Topic, UserStats, QuestionComment, QuestionReport
 from .serializers import AttemptSerializer, BookmarkSerializer, QuestionPracticeSerializer, SubjectSerializer, QuestionCommentSerializer, QuestionReportSerializer
+
+def _session_track(session):
+    if session.subject_id:
+        return session.subject.track
+    first_attempt = session.attempts.select_related("question__topic__subject").first()
+    if first_attempt:
+        return first_attempt.question.topic.subject.track
+    return None
 
 def stats_payload(user, include_tests=True):
     stats, _ = UserStats.objects.get_or_create(user=user)
     verified_answer_xp = user.attempts.filter(is_correct=True).aggregate(total=Sum("xp_earned"))["total"] or 0
     challenge_bonus_xp = user.challenge_participations.filter(bonus_awarded_at__isnull=False).aggregate(total=Sum("bonus_xp"))["total"] or 0
-    verified_xp = verified_answer_xp + challenge_bonus_xp
+    daily_task_xp = user.daily_tasks.filter(xp_awarded_at__isnull=False).aggregate(total=Sum("reward_xp"))["total"] or 0
+    verified_xp = verified_answer_xp + challenge_bonus_xp + daily_task_xp
     if stats.xp != verified_xp:
         stats.xp = verified_xp
         stats.save(update_fields=("xp",))
@@ -326,8 +336,10 @@ class SubmitAttemptView(APIView):
             session.correct_answers = session.attempts.filter(is_correct=True).count()
             session.save(update_fields=("correct_answers",))
         ActivityEvent.objects.create(user=request.user, event_type=ActivityEvent.Type.ANSWERED, metadata={"question_id": question.external_id, "subject": question.topic.subject.slug, "correct": correct, "xp": attempt.xp_earned})
+        daily_tasks = evaluate_daily_tasks(request.user, track=question.topic.subject.track)
         payload = self._response(attempt)
         payload["badges_earned"] = []
+        payload["daily_tasks"] = daily_tasks
         return Response(payload, status=status.HTTP_201_CREATED)
 
     def _response(self, attempt):
@@ -513,9 +525,15 @@ class BulkSubmitAttemptsView(APIView):
                 "explanation_status": question.explanation_status,
                 "explanation_image_url": question.explanation_image_url,
             })
+        bulk_track = (
+            response_attempts[str(parsed[0]["client_id"])].question.topic.subject.track
+            if parsed
+            else _session_track(session)
+        )
+        daily_tasks = evaluate_daily_tasks(request.user, track=bulk_track)
         if challenge:
-            return Response({"results": results, "accepted": True, "badges_earned": []})
-        return Response({"results": results, "stats": stats_payload(request.user, include_tests=False), "badges_earned": []})
+            return Response({"results": results, "accepted": True, "badges_earned": [], "daily_tasks": daily_tasks})
+        return Response({"results": results, "stats": stats_payload(request.user, include_tests=False), "badges_earned": [], "daily_tasks": daily_tasks})
 
 class CompleteSessionView(APIView):
     @transaction.atomic
@@ -562,8 +580,9 @@ class CompleteSessionView(APIView):
                 ActivityEvent.objects.create(user=request.user, event_type=ActivityEvent.Type.CHALLENGE_COMPLETED, metadata={"challenge_id": str(participant.challenge_id), "score": participant.correct_answers})
             challenge_id = str(participant.challenge_id)
         ActivityEvent.objects.create(user=request.user, event_type=ActivityEvent.Type.SESSION_COMPLETED, metadata={"session_id": str(session.id), "accuracy": session.accuracy})
+        daily_tasks = evaluate_daily_tasks(request.user, track=_session_track(session))
         earned = evaluate_badges(request.user)
-        return Response({"session_id": session.id, "correct": session.correct_answers, "total": session.total_questions, "accuracy": session.accuracy, "challenge_id": challenge_id, "stats": stats_payload(request.user), "badges_earned": [{"code": item.badge.code, "name": item.badge.name, "description": item.badge.description, "tier": item.badge.tier} for item in earned]})
+        return Response({"session_id": session.id, "correct": session.correct_answers, "total": session.total_questions, "accuracy": session.accuracy, "challenge_id": challenge_id, "stats": stats_payload(request.user), "badges_earned": [{"code": item.badge.code, "name": item.badge.name, "description": item.badge.description, "tier": item.badge.tier} for item in earned], "daily_tasks": daily_tasks})
 
 class AttemptSyncView(APIView):
     def get(self, request):
@@ -695,3 +714,52 @@ class RecordSessionView(APIView):
 
 
 RecordUniversitySessionView = RecordSessionView
+
+
+class DailyTasksView(APIView):
+    def get(self, request):
+        track = (request.query_params.get("track") or "").strip().lower() or None
+        if track and track not in {DailyTask.Track.ASPIRANT, DailyTask.Track.UNIVERSITY}:
+            return Response({"detail": "Invalid track."}, status=400)
+        payload = evaluate_daily_tasks(request.user, track=track)
+        payload["stats"] = stats_payload(request.user, include_tests=False)
+        return Response(payload)
+
+
+class DailyTaskEventView(APIView):
+    ALLOWED_KINDS = {"note_block_read", "audio_played", "recall_checked"}
+
+    @transaction.atomic
+    def post(self, request):
+        kind = str(request.data.get("kind") or "").strip()
+        item_key = str(request.data.get("item_key") or "").strip()[:180]
+        track = str(request.data.get("track") or DailyTask.Track.UNIVERSITY).strip().lower()
+        if kind not in self.ALLOWED_KINDS:
+            return Response({"detail": "Invalid study event kind."}, status=400)
+        if not item_key:
+            return Response({"detail": "item_key is required."}, status=400)
+        if track not in {DailyTask.Track.ASPIRANT, DailyTask.Track.UNIVERSITY}:
+            track = DailyTask.Track.UNIVERSITY
+
+        _, day_start, day_end = _lagos_day_bounds()
+        already_logged = any(
+            isinstance(ev.metadata, dict) and ev.metadata.get("kind") == kind and ev.metadata.get("item_key") == item_key
+            for ev in ActivityEvent.objects.filter(
+                user=request.user,
+                event_type=ActivityEvent.Type.STUDY_ACTIVITY,
+                created_at__gte=day_start,
+                created_at__lt=day_end,
+            )
+        )
+        if not already_logged:
+            ActivityEvent.objects.create(
+                user=request.user,
+                event_type=ActivityEvent.Type.STUDY_ACTIVITY,
+                metadata={"kind": kind, "item_key": item_key},
+            )
+        daily_tasks = evaluate_daily_tasks(request.user, track=track)
+        return Response({
+            "recorded": not already_logged,
+            "daily_tasks": daily_tasks,
+            "stats": stats_payload(request.user, include_tests=False),
+        })

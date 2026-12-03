@@ -66,6 +66,8 @@ export const api = {
   reportQuestion: (token, questionId, reason, details) => request(`/questions/${questionId}/report/`, { token, method: "POST", body: { reason, details } }),
   // Daily sprint
   dailySprint: token => request("/daily-sprint/", { token, method: "POST" }),
+  dailyTasks: (token, track = "") => request(`/daily-tasks/${track ? `?track=${encodeURIComponent(track)}` : ""}`, { token }),
+  recordDailyTaskEvent: (token, body) => request("/daily-tasks/event/", { token, method: "POST", body }),
   achievements: token => request("/achievements/", { token }),
   markBadgesSeen: (token, codes) => request("/achievements/", { token, method: "POST", body: { codes } }),
   lookupStudent: (token, publicId) => request(`/students/lookup/?id=${encodeURIComponent(publicId)}`, { token }),
