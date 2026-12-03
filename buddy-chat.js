@@ -15,14 +15,16 @@ export function unmountBuddyChat() {
   activeMessenger = null;
 }
 
-export function mountBuddyChat(root, { api, token, selectedPeer, escapeHtml: e, onPeer, onReport, onBlock, onInbox }) {
+const QUICK_EMOJIS = ["👍", "🔥", "📚", "🎯", "👏", "😊"];
+
+export function mountBuddyChat(root, { api, token, selectedPeer, escapeHtml: e, getAvatarSrc = () => "", onPeer, onReport, onBlock, onChallenge, onInbox }) {
   unmountBuddyChat();
   const abort = new AbortController();
   const options = { signal: abort.signal, timeoutMs: 35000 };
   const drafts = new Map(), pendingByPeer = new Map();
   let disposed = false, timer, peer = null, generation = 0, items = new Map();
-  let inbox = [], inboxPromise = null, lastInboxAt = 0, lastFetchedId = 0;
-  let hasOlder = false, loadingOlder = false, sending = false, accessLost = false;
+  let inbox = [], inboxPromise = null, lastInboxAt = 0, lastFetchedId = 0, searchTerm = "";
+  let hasOlder = false, loadingOlder = false, sending = false, accessLost = false, emojiOpen = false;
   let pendingSend = null, pendingVisual = null, threadLoaded = false, threadLoading = false;
   let polling = false, retryDelay = ACTIVE_CHAT_SYNC_MS;
   let readObserver = null, readTimer = null, readBusy = false, scanFrame = null;
@@ -31,7 +33,44 @@ export function mountBuddyChat(root, { api, token, selectedPeer, escapeHtml: e, 
   const open = () => Boolean(peer && root.classList.contains("has-thread"));
   const clock = value => new Date(value).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const day = value => new Date(value).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
-  root.innerHTML = '<aside class="chat-rail"><div class="chat-rail-heading"><h2>Conversations</h2><span>Mutual buddies only</span></div><div data-chat-inbox role="status">Loading conversations…</div></aside><section class="chat-thread"><div class="chat-idle"><span class="chat-idle-lines" aria-hidden="true"></span><h2>A conversation starts here.</h2><p>Choose a buddy to compare notes or plan your next study session.</p><small>Private text messages. Never share passwords or payment details.</small></div></section>';
+  const avatarMarkup = (friend, sizeClass = "") => {
+    const src = getAvatarSrc ? getAvatarSrc(friend?.avatar) : "";
+    const initials = e(String(friend?.username || "?").slice(0, 2).toUpperCase());
+    return `<span class="chat-avatar ${sizeClass}" aria-hidden="true">${src ? `<img src="${e(src)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'"><span style="display:none">${initials}</span>` : `<span>${initials}</span>`}</span>`;
+  };
+  const peerOnline = friend => Boolean(friend?.is_online ?? friend?.active_today);
+
+  root.innerHTML = `
+    <aside class="chat-rail">
+      <div class="chat-rail-heading">
+        <div class="chat-rail-title-row">
+          <h2>Conversations</h2>
+          <button type="button" class="chat-filter-btn" data-chat-filter-toggle title="Focus search" aria-label="Filter conversations">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+          </button>
+        </div>
+        <label class="chat-mutual-toggle">
+          <input type="checkbox" data-chat-mutual-only checked disabled>
+          <span class="chat-toggle-track" aria-hidden="true"></span>
+          <span>Mutual buddies only</span>
+        </label>
+        <div class="chat-search-box">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <label class="sr-only" for="chat-search-input">Search buddies</label>
+          <input type="search" id="chat-search-input" data-chat-search placeholder="Search buddies..." autocomplete="off">
+        </div>
+      </div>
+      <div class="chat-rail-list" data-chat-inbox role="status">Loading conversations…</div>
+    </aside>
+    <section class="chat-thread">
+      <div class="chat-idle">
+        <span class="chat-idle-lines" aria-hidden="true"></span>
+        <h2>A conversation starts here.</h2>
+        <p>Choose a buddy to compare notes or plan your next study session.</p>
+        <small>Private text messages. Never share passwords or payment details.</small>
+      </div>
+    </section>
+  `;
 
   function notice(message = "") {
     const target = root.querySelector("[data-chat-status]");
@@ -42,7 +81,18 @@ export function mountBuddyChat(root, { api, token, selectedPeer, escapeHtml: e, 
     if (!alive()) return;
     const target = root.querySelector("[data-chat-inbox]");
     target.removeAttribute("role");
-    target.innerHTML = inbox.length ? inbox.map(friend => `<button type="button" class="chat-contact ${peer?.public_id === friend.public_id ? "selected" : ""}" data-chat-peer="${e(friend.public_id)}" aria-current="${peer?.public_id === friend.public_id ? "true" : "false"}"><span class="chat-contact-monogram" aria-hidden="true">${e(friend.username.slice(0, 2).toUpperCase())}</span><span class="chat-contact-copy"><strong>${e(friend.username)}</strong><small>${e(friend.preview || "Start a conversation")}</small></span>${friend.unread ? `<span class="chat-unread" aria-label="${friend.unread} unread messages">${friend.unread}</span>` : ""}</button>`).join("") : '<p class="chat-rail-empty">No mutual buddies yet. Find a classmate and follow each other to start chatting.</p>';
+    const needle = searchTerm.trim().toLowerCase();
+    const list = needle
+      ? inbox.filter(friend => `${friend.username} ${friend.public_id}`.toLowerCase().includes(needle))
+      : inbox;
+    target.innerHTML = list.length ? list.map(friend => {
+      const selected = peer?.public_id === friend.public_id;
+      const online = peerOnline(friend);
+      const rightIndicator = friend.unread
+        ? `<span class="chat-unread" aria-label="${friend.unread} unread messages">${friend.unread}</span>`
+        : `<span class="chat-presence-dot${online ? " is-online" : ""}" aria-hidden="true"></span>`;
+      return `<button type="button" class="chat-contact${selected ? " selected" : ""}" data-chat-peer="${e(friend.public_id)}" aria-current="${selected ? "true" : "false"}">${avatarMarkup(friend)}<span class="chat-contact-copy"><strong>${e(friend.username)}</strong><small>${e(friend.preview || "Start a conversation")}</small></span>${rightIndicator}</button>`;
+    }).join("") : `<p class="chat-rail-empty">${needle ? "No buddies match that search." : "No mutual buddies yet. Find a classmate and follow each other to start chatting."}</p>`;
   }
 
   function loadInbox() {
@@ -53,6 +103,9 @@ export function mountBuddyChat(root, { api, token, selectedPeer, escapeHtml: e, 
       lastInboxAt = Date.now();
       onInbox?.({ ...data, conversations: inbox, unread: inbox.reduce((total, item) => total + (item.unread || 0), 0) });
       renderInbox();
+      if (!peer && !selectedPeer && inbox.length && window.innerWidth > 760) {
+        selectPeer(inbox[0], { autoSelected: true });
+      }
     }).finally(() => { inboxPromise = null; });
     return inboxPromise;
   }
@@ -189,7 +242,9 @@ export function mountBuddyChat(root, { api, token, selectedPeer, escapeHtml: e, 
       const messageDay = day(message.created_at);
       const divider = messageDay !== previousDay ? `<p class="chat-day">${e(messageDay)}</p>` : "";
       previousDay = messageDay;
-      return `${divider}<article class="chat-message ${message.mine ? "mine" : "theirs"} ${message.pending ? "is-pending" : ""}" ${message.pending ? "" : `data-message-id="${message.id}"`}><p>${e(message.body)}</p><footer><time datetime="${e(message.created_at)}">${e(clock(message.created_at))}</time>${message.mine ? `<span ${message.pending ? "" : `data-message-receipt="${message.id}"`} class="${message.read_at ? "is-seen" : ""}">${messageReceiptLabel(message)}</span>` : `<button type="button" data-report-chat-message="${message.id}" aria-label="Report this message" title="Report this message">Report</button>`}</footer></article>`;
+      const bubble = `<article class="chat-message ${message.mine ? "mine" : "theirs"} ${message.pending ? "is-pending" : ""}" ${message.pending ? "" : `data-message-id="${message.id}"`}><p>${e(message.body)}</p><footer><time datetime="${e(message.created_at)}">${e(clock(message.created_at))}</time>${message.mine ? `<span ${message.pending ? "" : `data-message-receipt="${message.id}"`} class="${message.read_at ? "is-seen" : ""}">${messageReceiptLabel(message)}</span>` : `<button type="button" data-report-chat-message="${message.id}" aria-label="Report this message" title="Report this message">Report</button>`}</footer></article>`;
+      if (message.mine) return `${divider}${bubble}`;
+      return `${divider}<div class="chat-msg-row">${avatarMarkup(peer, "is-msg")}${bubble}</div>`;
     }).join("") : '<div class="chat-first-note"><p>No messages yet.</p><span>Say hello or share what you’re working on.</span></div>';
     root.querySelector("[data-chat-older]").hidden = !hasOlder;
     if (keepPosition) log.scrollTop = oldTop + log.scrollHeight - oldHeight;
@@ -206,21 +261,61 @@ export function mountBuddyChat(root, { api, token, selectedPeer, escapeHtml: e, 
     if (readQueue.size) { clearTimeout(readTimer); readTimer = setTimeout(flushReads, 120); }
   }
 
-  async function selectPeer(friend) {
+  async function selectPeer(friend, { autoSelected = false } = {}) {
     const input = root.querySelector("[data-chat-input]");
     if (peer && input) drafts.set(peer.public_id, input.value);
     clearReadTracking(); clearTimeout(readTimer); readQueue.clear(); readInFlight.clear(); readBusy = false;
     peer = friend;
     const version = ++generation;
-    threadLoading = true; items = new Map(); lastFetchedId = 0; hasOlder = false; accessLost = false; sending = false;
+    threadLoading = true; items = new Map(); lastFetchedId = 0; hasOlder = false; accessLost = false; sending = false; emojiOpen = false;
     pendingSend = pendingByPeer.get(friend.public_id) || null; pendingVisual = null; threadLoaded = false;
     onPeer?.(friend);
     root.classList.add("has-thread");
-    root.querySelector(".chat-thread").innerHTML = `<header class="chat-thread-heading"><button type="button" class="chat-back" data-chat-back aria-label="Back to conversations">←</button><div><h2 tabindex="-1">${e(friend.username)}</h2><p>Buddy · ${e(friend.public_id)}</p></div><details class="circle-row-menu"><summary aria-label="Conversation options">···</summary><div><button type="button" data-chat-block>Block account</button></div></details></header><div class="chat-history-bar"><button type="button" data-chat-older hidden>Load earlier messages</button></div><div class="chat-log" data-chat-log role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions"><p class="chat-first-note">Opening your conversation…</p></div><button type="button" class="chat-latest" data-chat-latest hidden>New messages ↓</button><p class="chat-status" data-chat-status role="status"></p><form class="chat-composer" data-chat-form><label class="sr-only" for="buddy-chat-input">Message ${e(friend.username)}</label><textarea id="buddy-chat-input" data-chat-input rows="1" maxlength="2000" placeholder="Write a message…" required></textarea><button type="submit" class="button" data-chat-send>Send <span aria-hidden="true">↑</span></button></form>`;
+    const online = peerOnline(friend);
+    root.querySelector(".chat-thread").innerHTML = `
+      <header class="chat-thread-heading">
+        <button type="button" class="chat-back" data-chat-back aria-label="Back to conversations">←</button>
+        ${avatarMarkup(friend, "is-header")}
+        <div class="chat-thread-peer">
+          <h2 tabindex="-1">${e(friend.username)}</h2>
+          <p class="chat-peer-status${online ? " is-online" : ""}"><i aria-hidden="true"></i>${online ? "online" : "offline"}</p>
+        </div>
+        <div class="chat-thread-actions">
+          ${onChallenge ? '<button type="button" class="button small chat-challenge-btn" data-chat-challenge>+ Challenge to practice</button>' : ""}
+          <details class="circle-row-menu chat-thread-menu">
+            <summary aria-label="Conversation options">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+            </summary>
+            <div><button type="button" data-chat-block>Block account</button></div>
+          </details>
+        </div>
+      </header>
+      <div class="chat-history-bar"><button type="button" data-chat-older hidden>Load earlier messages</button></div>
+      <div class="chat-log" data-chat-log role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions"><p class="chat-first-note">Opening your conversation…</p></div>
+      <button type="button" class="chat-latest" data-chat-latest hidden>New messages ↓</button>
+      <p class="chat-status" data-chat-status role="status"></p>
+      <form class="chat-composer" data-chat-form>
+        <div class="chat-emoji-wrap">
+          <button type="button" class="chat-emoji-btn" data-chat-emoji-toggle aria-label="Insert emoji" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+          </button>
+          <div class="chat-emoji-tray" data-chat-emoji-tray hidden>
+            ${QUICK_EMOJIS.map(emoji => `<button type="button" data-chat-emoji="${emoji}">${emoji}</button>`).join("")}
+          </div>
+        </div>
+        <div class="chat-input-pill">
+          <label class="sr-only" for="buddy-chat-input">Message ${e(friend.username)}</label>
+          <textarea id="buddy-chat-input" data-chat-input rows="1" maxlength="2000" placeholder="Type a message..." required></textarea>
+          <button type="submit" class="chat-send-circle" data-chat-send aria-label="Send message">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+          </button>
+        </div>
+      </form>
+    `;
     root.querySelector("[data-chat-input]").value = drafts.get(friend.public_id) || "";
     root.querySelector("[data-chat-log]").addEventListener("scroll", queueReadScan, { passive: true });
-    root.querySelector(".chat-thread-heading h2").focus({ preventScroll: true });
-    if (window.matchMedia("(max-width: 680px)").matches) root.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    if (!autoSelected) root.querySelector(".chat-thread-heading h2").focus({ preventScroll: true });
+    if (!autoSelected && window.matchMedia("(max-width: 680px)").matches) root.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
     renderInbox();
     try {
       const data = await api.buddyMessages(token, friend.public_id, {}, options);
@@ -291,7 +386,6 @@ export function mountBuddyChat(root, { api, token, selectedPeer, escapeHtml: e, 
           }
         }
       }
-      // Inbox summaries are heavier and independent of fast message delivery.
       if (Date.now() - lastInboxAt >= 12000) loadInbox().catch(() => { lastInboxAt = Date.now(); });
     } finally {
       polling = false;
@@ -312,7 +406,7 @@ export function mountBuddyChat(root, { api, token, selectedPeer, escapeHtml: e, 
     pendingVisual = { ...payload, mine: true, pending: true, created_at: new Date().toISOString() };
     sending = true;
     const button = root.querySelector("[data-chat-send]");
-    button.disabled = true; button.textContent = "Sending…"; notice(""); renderMessages(false, true);
+    button.disabled = true; notice(""); renderMessages(false, true);
     try {
       const message = await api.sendBuddyMessage(token, target.public_id, payload, options);
       if (!alive() || version !== generation) return;
@@ -326,7 +420,7 @@ export function mountBuddyChat(root, { api, token, selectedPeer, escapeHtml: e, 
         notice(`${error.message || "Message not sent."} Your draft is still here; try again.`);
       }
     } finally {
-      if (alive() && version === generation) { sending = false; button.disabled = accessLost; button.innerHTML = 'Send <span aria-hidden="true">↑</span>'; }
+      if (alive() && version === generation) { sending = false; button.disabled = accessLost; }
     }
   }
 
@@ -337,16 +431,44 @@ export function mountBuddyChat(root, { api, token, selectedPeer, escapeHtml: e, 
       if (friend && friend.public_id !== peer?.public_id) selectPeer(friend);
       else if (friend) { root.classList.add("has-thread"); onPeer?.(friend); wake(); }
     }
+    if (event.target.closest("[data-chat-filter-toggle]")) {
+      root.querySelector("[data-chat-search]")?.focus();
+    }
     if (event.target.closest("[data-chat-older]")) loadOlder();
     if (event.target.closest("[data-chat-back]")) {
       root.classList.remove("has-thread"); clearReadTracking(); onPeer?.(null);
       root.querySelector(".chat-rail button")?.focus();
     }
+    if (event.target.closest("[data-chat-challenge]") && peer && onChallenge) onChallenge(peer);
     if (event.target.closest("[data-chat-block]") && peer) onBlock(peer);
+    const emojiToggle = event.target.closest("[data-chat-emoji-toggle]");
+    if (emojiToggle) {
+      emojiOpen = !emojiOpen;
+      const tray = root.querySelector("[data-chat-emoji-tray]");
+      if (tray) tray.hidden = !emojiOpen;
+      emojiToggle.setAttribute("aria-expanded", String(emojiOpen));
+    }
+    const emojiPick = event.target.closest("[data-chat-emoji]");
+    if (emojiPick) {
+      const input = root.querySelector("[data-chat-input]");
+      if (input) {
+        input.value = `${input.value}${emojiPick.dataset.chatEmoji}`;
+        input.focus();
+      }
+      emojiOpen = false;
+      const tray = root.querySelector("[data-chat-emoji-tray]");
+      if (tray) tray.hidden = true;
+      root.querySelector("[data-chat-emoji-toggle]")?.setAttribute("aria-expanded", "false");
+    }
     const report = event.target.closest("[data-report-chat-message]");
     if (report) onReport(items.get(Number(report.dataset.reportChatMessage)));
     const latest = event.target.closest("[data-chat-latest]");
     if (latest) { const log = root.querySelector("[data-chat-log]"); log.scrollTop = log.scrollHeight; latest.hidden = true; queueReadScan(); }
+  }
+  function onSearchInput(event) {
+    if (!event.target.matches("[data-chat-search]")) return;
+    searchTerm = event.target.value || "";
+    renderInbox();
   }
   function visibility() {
     if (document.hidden || !document.hasFocus()) clearReadTracking();
@@ -357,13 +479,14 @@ export function mountBuddyChat(root, { api, token, selectedPeer, escapeHtml: e, 
     disposed = true; clearTimeout(timer); clearTimeout(readTimer); clearReadTracking(); abort.abort();
     items.clear(); drafts.clear(); pendingByPeer.clear(); readQueue.clear(); readInFlight.clear();
     root.removeEventListener("click", click); root.removeEventListener("submit", send);
-    root.removeEventListener("keydown", keydown);
+    root.removeEventListener("input", onSearchInput); root.removeEventListener("keydown", keydown);
     document.removeEventListener("visibilitychange", visibility);
     window.removeEventListener("focus", visibility); window.removeEventListener("blur", visibility);
     window.removeEventListener("scroll", queueReadScan, true);
   }
   root.addEventListener("click", click);
   root.addEventListener("submit", send);
+  root.addEventListener("input", onSearchInput);
   function keydown(event) {
     if (event.target.matches("[data-chat-input]") && event.key === "Enter" && !event.shiftKey && !event.isComposing && window.matchMedia("(pointer: fine)").matches) { event.preventDefault(); event.target.form.requestSubmit(); }
   }

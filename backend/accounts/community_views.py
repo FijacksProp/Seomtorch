@@ -2,6 +2,7 @@
 
 from django.contrib.auth import get_user_model
 from django.db.models import Q, Exists, OuterRef, Subquery, Value, BooleanField
+from django.utils import timezone
 from rest_framework import status, throttling
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -33,20 +34,32 @@ def _user_card(user, stats=None, is_mutual=None):
     """Serialize a user into a compact card dict."""
     if stats is None:
         stats = getattr(user, "learning_stats", None)
+    study_focus = ""
+    mode = getattr(user, "active_mode", "")
+    uni_prof = getattr(user, "university_profile", None) if hasattr(user, "university_profile") else None
+    asp_prof = getattr(user, "aspirant_profile", None) if hasattr(user, "aspirant_profile") else None
+    if mode == "university" and uni_prof and uni_prof.department:
+        study_focus = f"{uni_prof.department} · {uni_prof.level}L" if uni_prof.level else uni_prof.department
+    elif asp_prof:
+        study_focus = f"{asp_prof.get_exam_type_display()} {asp_prof.target_year}"
+    elif uni_prof and uni_prof.department:
+        study_focus = uni_prof.department
     card = {
         "public_id": user.public_id,
         "username": user.username,
         "avatar": user.avatar or "",
         "gender": user.gender or "",
+        "study_focus": study_focus,
     }
     if stats:
         card.update({
             "xp": stats.xp,
             "level": stats.level,
             "streak": stats.live_current_streak,
+            "active_today": stats.last_study_date == timezone.localdate(),
         })
     else:
-        card.update({"xp": 0, "level": 1, "streak": 0})
+        card.update({"xp": 0, "level": 1, "streak": 0, "active_today": False})
     if is_mutual is not None:
         card["is_mutual"] = is_mutual
     return card
@@ -118,17 +131,17 @@ class NetworkView(APIView):
         buddy_ids = _get_buddy_ids(user)
 
         # Buddies (mutual) — with stats
-        buddy_users = User.objects.filter(id__in=buddy_ids, is_active=True).select_related("learning_stats")
+        buddy_users = User.objects.filter(id__in=buddy_ids, is_active=True).select_related("learning_stats", "university_profile", "aspirant_profile")
         buddies = [_user_card(u, is_mutual=True) for u in buddy_users]
 
         # Followers
         follower_ids_qs = StudentFollow.objects.filter(following=user).values_list("follower_id", flat=True)
-        follower_users = User.objects.filter(id__in=follower_ids_qs, is_active=True).exclude(id__in=_blocked_ids(user)).select_related("learning_stats")
+        follower_users = User.objects.filter(id__in=follower_ids_qs, is_active=True).exclude(id__in=_blocked_ids(user)).select_related("learning_stats", "university_profile", "aspirant_profile")
         followers = [_user_card(u, is_mutual=(u.id in buddy_ids)) for u in follower_users]
 
         # Following
         following_ids_qs = StudentFollow.objects.filter(follower=user).values_list("following_id", flat=True)
-        following_users = User.objects.filter(id__in=following_ids_qs, is_active=True).exclude(id__in=_blocked_ids(user)).select_related("learning_stats")
+        following_users = User.objects.filter(id__in=following_ids_qs, is_active=True).exclude(id__in=_blocked_ids(user)).select_related("learning_stats", "university_profile", "aspirant_profile")
         following = [_user_card(u, is_mutual=(u.id in buddy_ids)) for u in following_users]
 
         return Response({

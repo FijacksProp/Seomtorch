@@ -131,7 +131,7 @@ class BuddyInboxView(PrivateView):
         ).order_by().values("sender").annotate(total=Count("pk")).values("total")
         buddies = User.objects.filter(
             id__in=_get_buddy_ids(user), is_active=True,
-        ).select_related("learning_stats").annotate(
+        ).select_related("learning_stats", "university_profile", "aspirant_profile").annotate(
             latest_body=Subquery(messages.values("body")[:1]),
             latest_at=Subquery(messages.values("created_at")[:1]),
             unread_total=Subquery(unread[:1]),

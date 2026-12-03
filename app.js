@@ -4225,6 +4225,63 @@ async function processContactsList(contacts) {
   }
 }
 
+function localPreviewChatApi() {
+  const buddies = communityNetworkData?.buddies || [];
+  if (!window.__seomtorchLocalChatStore) {
+    const now = Date.now();
+    window.__seomtorchLocalChatStore = {
+      PREVW1: [
+        { id: 101, body: "Hey! Did you get a chance to look at the Anatomy upper limb practice set?", mine: false, created_at: new Date(now - 600000).toISOString(), read_at: new Date(now - 540000).toISOString() },
+        { id: 102, body: "Not yet, but I'm open to go through it now if you're free?", mine: true, created_at: new Date(now - 420000).toISOString(), read_at: new Date(now - 360000).toISOString() },
+        { id: 103, body: "Yes, let's do it! Want to compare answers after?", mine: false, created_at: new Date(now - 180000).toISOString(), read_at: null },
+      ],
+      PREVW2: [
+        { id: 201, body: "Can you send the topic summary notes later?", mine: false, created_at: new Date(now - 7200000).toISOString(), read_at: new Date(now - 7000000).toISOString() },
+      ],
+      PREVW3: [
+        { id: 301, body: "See you at the study group.", mine: false, created_at: new Date(now - 3600000).toISOString(), read_at: new Date(now - 3500000).toISOString() },
+      ],
+    };
+  }
+  const store = window.__seomtorchLocalChatStore;
+  let seq = 400;
+  return {
+    buddyInbox: async () => {
+      const conversations = buddies.map(b => {
+        const list = store[b.public_id] || [];
+        const last = list[list.length - 1];
+        const unread = list.filter(m => !m.mine && !m.read_at).length;
+        return { ...b, preview: last?.body || "", latest_at: last?.created_at || null, unread };
+      });
+      return { conversations, unread: conversations.reduce((s, c) => s + (c.unread || 0), 0) };
+    },
+    buddyMessages: async (_token, id, cursor = {}) => {
+      const list = store[id] || [];
+      const after = Number(cursor.after || 0);
+      return { messages: after ? list.filter(m => m.id > after) : list, has_more: false, receipts: [] };
+    },
+    sendBuddyMessage: async (_token, id, payload) => {
+      const list = store[id] ||= [];
+      const existing = list.find(m => m.client_id === payload.client_id);
+      if (existing) return existing;
+      const msg = { id: ++seq, body: payload.body, mine: true, client_id: payload.client_id, created_at: new Date().toISOString(), read_at: null };
+      list.push(msg);
+      return msg;
+    },
+    readBuddyMessages: async (_token, id, ids = []) => {
+      const nowIso = new Date().toISOString();
+      const read = [];
+      for (const m of store[id] || []) {
+        if (ids.includes(m.id) && !m.read_at) {
+          m.read_at = nowIso;
+          read.push({ id: m.id, read_at: nowIso });
+        }
+      }
+      return { read };
+    },
+  };
+}
+
 function renderBuddies() {
   if (!communityLoaded && authToken && !communityLoading) loadCommunityData();
   unmountBuddyChat();
@@ -4240,7 +4297,7 @@ function renderBuddies() {
   bindShell();
   bindBuddies();
   if (communityActiveTab === "messages") mountBuddyChat(document.querySelector("#buddy-messenger"), {
-    api, token: authToken, selectedPeer: communityChatPeer, escapeHtml,
+    api: localDemoMode ? localPreviewChatApi() : api, token: authToken, selectedPeer: communityChatPeer, escapeHtml, getAvatarSrc,
     onPeer: peer => { communityChatPeer = peer; },
     onInbox: data => {
       communityInboxData = data;
@@ -4250,6 +4307,11 @@ function renderBuddies() {
       if (!data.unread) { badge?.remove(); return; }
       if (!badge) { badge = document.createElement("span"); button.appendChild(badge); }
       badge.className = "unread"; badge.textContent = String(data.unread);
+    },
+    onChallenge: peer => {
+      const buddy = { public_id: peer.public_id, username: peer.username || "Friend" };
+      if (!challengeInvitees.some(item => item.public_id === buddy.public_id)) challengeInvitees.push(buddy);
+      challengeComposerOpen = true; route = "challenges"; selectedChallengeId = null; render();
     },
     onReport: message => showFeedbackPanel({ api, token: authToken, escapeHtml, reportMessage: message }),
     onBlock: peer => blockStudyBuddy(peer.public_id, peer.username),
@@ -4337,7 +4399,9 @@ function bindBuddies() {
     });
   }));
   document.querySelectorAll("[data-message-buddy]").forEach(button => button.addEventListener("click", () => {
-    communityChatPeer = { public_id: button.dataset.messageBuddy, username: button.dataset.studentName || "Buddy" };
+    const buddyId = button.dataset.messageBuddy;
+    const match = (communityNetworkData?.buddies || getCachedCommunityNetwork()?.buddies || []).find(item => item.public_id === buddyId);
+    communityChatPeer = match || { public_id: buddyId, username: button.dataset.studentName || "Buddy" };
     communityActiveTab = "messages";
     renderBuddies();
   }));
@@ -6152,6 +6216,15 @@ function enableLocalDemoAccount() {
     tests: profile?.tests || { tests_taken: completedTests.length, average_score: 0, tests_today: 0 },
   };
   challengesData = [];
+  if (!communityNetworkData) {
+    const previewBuddies = [
+      { public_id: "PREVW1", username: "Aisha M.", avatar: "scholar-female", xp: 120, level: 2, streak: 3, active_today: true, study_focus: mode === "university" ? "Human Anatomy" : "Mathematics · JAMB", is_mutual: true },
+      { public_id: "PREVW2", username: "Leo K.", avatar: "varsity-male", xp: 85, level: 1, streak: 0, active_today: false, study_focus: mode === "university" ? "Medical Physiology" : "Chemistry · JAMB", is_mutual: true },
+      { public_id: "PREVW3", username: "Elena R.", avatar: "medic-female", xp: 145, level: 2, streak: 5, active_today: true, study_focus: mode === "university" ? "Neuroanatomy" : "Physics · JAMB", is_mutual: true },
+    ];
+    communityNetworkData = { counts: { buddies: 3, followers: 3, following: 3 }, buddies: previewBuddies, followers: [], following: [] };
+    communityLeaderboardData = { leaderboard: [{ public_id: "LOCAL01", username: profile.name, avatar: profile.avatar, xp: profile.xp || 0, level: xpState().level, streak: profile.rhythm || 0, is_you: true }, ...previewBuddies] };
+  }
   achievementsData = { badges: [], earned_count: 0, total_count: 0 };
   progressData = {};
   subscriptionStateReady = true;
