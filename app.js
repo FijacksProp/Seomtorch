@@ -6517,19 +6517,21 @@ function showUpgradeModal(options = {}) {
       if (!window.PaystackPop || !initRes.public_key || initRes.public_key.startsWith("test_dummy")) throw new Error("Payment is temporarily unavailable. Please try again later.");
       const paystack = window.PaystackPop.setup({
         key: initRes.public_key, email: initRes.email || currentUser?.email, amount: Number(initRes.amount_kobo), currency: "NGN", ref: initRes.reference,
-        callback: async response => {
-          showLoadingOverlay("Verifying payment", "Confirming your purchase with Paystack…");
-          try {
-            const result = await api.verifyPayment(authToken, response?.reference || initRes.reference);
-            userAccessData = result.user_access;
-            await loadSubscriptionState();
-            close();
-            showToast("Payment confirmed. Your university access is now unlocked.");
-            render();
-          } catch (error) { showToast(error.message || "Payment verification failed. Contact support if you were charged."); }
-          finally { hideLoadingOverlay(); }
+        callback: function(response) {
+          (async () => {
+            showLoadingOverlay("Verifying payment", "Confirming your purchase with Paystack…");
+            try {
+              const result = await api.verifyPayment(authToken, response?.reference || initRes.reference);
+              userAccessData = result.user_access;
+              await loadSubscriptionState();
+              close();
+              showToast("Payment confirmed. Your university access is now unlocked.");
+              render();
+            } catch (error) { showToast(error.message || "Payment verification failed. Contact support if you were charged."); }
+            finally { hideLoadingOverlay(); }
+          })();
         },
-        onClose: () => { checkoutButton.disabled = !consentCheckbox?.checked; updatePlan(); }
+        onClose: function() { checkoutButton.disabled = !consentCheckbox?.checked; updatePlan(); }
       });
       paystack.openIframe();
     } catch (error) {
