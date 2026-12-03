@@ -86,9 +86,39 @@ function localMetrics(track, today, attempts = [], completedTests = []) {
   };
 }
 
-function buildLocalCoreTasks(track, today) {
+function selectLocalCoreCount(track, today, attempts = []) {
   const seed = hashSeed(`seomtorch-local-${today}-${track}`);
-  const count = (seed % 10) < 2 ? 1 : (seed % 10) < 6 ? 2 : 3;
+  const cutoffMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const isUni = track === "university";
+  const recent = attempts.filter(a => {
+    if (Number(a.timestamp || 0) < cutoffMs) return false;
+    const isUniSubj = /^(ana|pio)\s*-?\d+/i.test(String(a.subject || ""));
+    return isUni ? isUniSubj : !isUniSubj;
+  });
+  const total = recent.length;
+  const correct = recent.filter(a => a.correct).length;
+  const acc = total >= 10 ? correct / total : null;
+
+  let weights;
+  if (total >= 80 || (acc !== null && acc >= 0.78 && total >= 30)) {
+    weights = [5, 10, 20, 25, 22, 18];
+  } else if (total >= 15) {
+    weights = [10, 18, 26, 24, 14, 8];
+  } else {
+    weights = [22, 30, 24, 14, 6, 4];
+  }
+  const sum = weights.reduce((s, w) => s + w, 0);
+  let pick = seed % sum;
+  for (let i = 0; i < weights.length; i++) {
+    if (pick < weights[i]) return i + 1;
+    pick -= weights[i];
+  }
+  return 2;
+}
+
+function buildLocalCoreTasks(track, today, attempts = []) {
+  const seed = hashSeed(`seomtorch-local-${today}-${track}`);
+  const count = selectLocalCoreCount(track, today, attempts);
   const heavy = count === 1;
   const qTarget = heavy ? 25 : 15;
   const cTarget = heavy ? 20 : 12;
@@ -104,6 +134,7 @@ function buildLocalCoreTasks(track, today) {
       { slug: "english", name: "English Language" },
     ];
     const picked = subjects[seed % subjects.length];
+    const second = subjects[(seed + 2) % subjects.length];
     const pool = [
       {
         task_code: "asp_subject_questions",
@@ -112,6 +143,14 @@ function buildLocalCoreTasks(track, today) {
         target: qTarget,
         reward_xp: 30 + xpBoost,
         metadata: { route: "practice", subject: picked.slug, subject_name: picked.name },
+      },
+      {
+        task_code: "asp_secondary_subject",
+        title: `${second.name} Drill`,
+        description: `Answer ${Math.max(10, qTarget - 3)} questions in ${second.name} today.`,
+        target: Math.max(10, qTarget - 3),
+        reward_xp: 25 + xpBoost,
+        metadata: { route: "practice", subject: second.slug, subject_name: second.name },
       },
       {
         task_code: "asp_accuracy_session",
@@ -138,6 +177,14 @@ function buildLocalCoreTasks(track, today) {
         metadata: { route: "practice" },
       },
       {
+        task_code: "asp_mixed_session",
+        title: "All-Subjects Warmup",
+        description: "Complete an All-Subjects practice session (15+ questions).",
+        target: 1,
+        reward_xp: 35 + xpBoost,
+        metadata: { route: "practice", subject: "all", min_questions: 15 },
+      },
+      {
         task_code: "asp_sprint_combo",
         title: "Sprint & Study Combo",
         description: "Finish today's 5-Minute Sprint and answer 10 practice questions.",
@@ -145,9 +192,17 @@ function buildLocalCoreTasks(track, today) {
         reward_xp: 35 + xpBoost,
         metadata: { route: "practice" },
       },
+      {
+        task_code: "asp_multi_subject",
+        title: "Balanced Study",
+        description: "Practise questions across 2 different Aspirant subjects today.",
+        target: 2,
+        reward_xp: 30 + xpBoost,
+        metadata: { route: "practice" },
+      },
     ];
     const offset = seed % pool.length;
-    return Array.from({ length: count }, (_, idx) => {
+    return Array.from({ length: Math.min(count, pool.length) }, (_, idx) => {
       const spec = pool[(offset + idx) % pool.length];
       return {
         id: `local-${today}-${track}-${idx}`,
@@ -162,45 +217,69 @@ function buildLocalCoreTasks(track, today) {
     });
   }
 
-  const noteTarget = heavy ? 7 : 5;
-  const uniQTarget = heavy ? 20 : 12;
-  const uniCTarget = heavy ? 15 : 10;
+  const noteTarget = heavy ? 5 : 3;
+  const uniQTarget = heavy ? 22 : 12;
+  const uniCTarget = heavy ? 18 : 10;
   const pool = [
     {
       task_code: "uni_note_blocks",
-      title: "Notebook Deep Dive",
-      description: `Read through ${noteTarget} university study note blocks today.`,
+      title: "Study Notes Immersion",
+      description: `Read ${noteTarget} study note blocks in your course notebooks.`,
       target: noteTarget,
-      reward_xp: 30 + xpBoost,
+      reward_xp: 25 + xpBoost,
       metadata: { route: "university" },
     },
     {
       task_code: "uni_recall_audio",
-      title: "Active Recall Session",
-      description: `Check ${heavy ? 5 : 3} Quick Recall guides or listen to block audio guides.`,
-      target: heavy ? 5 : 3,
+      title: "Audio & Recall Study",
+      description: "Listen to 2 audio guides or check 2 recall guides in your notebooks.",
+      target: 2,
       reward_xp: 25 + xpBoost,
       metadata: { route: "university" },
     },
     {
       task_code: "uni_track_questions",
-      title: "Course Bank Drill",
-      description: `Answer ${uniQTarget} university departmental questions today.`,
+      title: "Departmental Practice",
+      description: `Answer ${uniQTarget} university practice questions today.`,
       target: uniQTarget,
       reward_xp: 30 + xpBoost,
       metadata: { route: "university" },
     },
     {
-      task_code: "uni_correct_answers",
-      title: "Clinical Precision",
-      description: `Answer ${uniCTarget} university questions correctly today.`,
-      target: uniCTarget,
+      task_code: "uni_accuracy_session",
+      title: "High-Yield Precision",
+      description: `Complete a 10+ question university session with at least ${accMin}% accuracy.`,
+      target: 1,
+      reward_xp: 35 + xpBoost,
+      metadata: { route: "university", min_questions: 10, min_accuracy: accMin },
+    },
+    {
+      task_code: "uni_timed_session",
+      title: "Timed Course Drill",
+      description: "Complete a Timed university practice session (10+ questions).",
+      target: 1,
       reward_xp: 30 + xpBoost,
+      metadata: { route: "university", mode: "timed", min_questions: 10 },
+    },
+    {
+      task_code: "uni_distinct_topics",
+      title: "Topic Explorer",
+      description: "Answer questions across 2 different university topics today.",
+      target: 2,
+      reward_xp: 35 + xpBoost,
+      metadata: { route: "university" },
+    },
+    {
+      task_code: "uni_correct_answers",
+      title: "Mastery Streak",
+      description: `Get ${uniCTarget} university answers correct today.`,
+      target: uniCTarget,
+      reward_xp: 35 + xpBoost,
       metadata: { route: "university" },
     },
   ];
   const offset = seed % pool.length;
-  return Array.from({ length: count }, (_, idx) => {
+  return Array.from({ length: Math.min(count, pool.length) }, (_, idx) => {
     const spec = pool[(offset + idx) % pool.length];
     return {
       id: `local-${today}-${track}-${idx}`,
@@ -218,16 +297,23 @@ function buildLocalCoreTasks(track, today) {
 function computeLocalTaskProgress(task, m) {
   const baseline = Number(task.metadata?.baseline || 0);
   const code = task.task_code;
-  if (code === "asp_subject_questions") return Math.min(task.target, m.subjectCounts[task.metadata?.subject] || 0);
-  if (code === "asp_accuracy_session" || code === "bonus_accuracy_session") {
-    const minQ = Number(task.metadata?.min_questions || 15);
+  if (code === "asp_subject_questions" || code === "asp_secondary_subject") {
+    return Math.min(task.target, m.subjectCounts[task.metadata?.subject] || 0);
+  }
+  if (code === "asp_accuracy_session" || code === "uni_accuracy_session" || code === "bonus_accuracy_session") {
+    const minQ = Number(task.metadata?.min_questions || 10);
     const minAcc = Number(task.metadata?.min_accuracy || 75);
     const matches = m.tests.filter(t => Number(t.total || 0) >= minQ && Number(t.score || 0) >= minAcc).length;
     return Math.min(task.target, Math.max(0, matches - baseline));
   }
-  if (code === "asp_timed_session") {
-    const minQ = Number(task.metadata?.min_questions || 15);
+  if (code === "asp_timed_session" || code === "uni_timed_session") {
+    const minQ = Number(task.metadata?.min_questions || 10);
     const matches = m.tests.filter(t => t.mode === "timed" && Number(t.total || 0) >= minQ).length;
+    return Math.min(task.target, matches);
+  }
+  if (code === "asp_mixed_session") {
+    const minQ = Number(task.metadata?.min_questions || 15);
+    const matches = m.tests.filter(t => (t.subject === "general" || t.subject === "all") && Number(t.total || 0) >= minQ).length;
     return Math.min(task.target, matches);
   }
   if (code === "asp_correct_answers" || code === "uni_correct_answers" || code === "bonus_correct_answers") {
@@ -236,6 +322,8 @@ function computeLocalTaskProgress(task, m) {
   if (code === "asp_sprint_combo") {
     return Math.min(task.target, (m.sprintDone ? 1 : 0) + Math.min(10, m.totalAttempts));
   }
+  if (code === "asp_multi_subject") return Math.min(task.target, m.distinctSubjects);
+  if (code === "uni_distinct_topics") return Math.min(task.target, m.distinctTopics);
   if (code === "uni_track_questions" || code === "bonus_questions") {
     return Math.min(task.target, Math.max(0, m.totalAttempts - baseline));
   }
@@ -247,45 +335,44 @@ function computeLocalTaskProgress(task, m) {
 }
 
 function createLocalBonusTask(track, today, slotIndex, m) {
-  const bonusNum = Math.max(1, slotIndex - 2);
   const options = track === "aspirant"
     ? [
         {
           task_code: "bonus_questions",
-          title: `Bonus Marathon #${bonusNum}`,
-          description: `Answer ${12 + Math.min(15, bonusNum * 3)} more Aspirant questions today.`,
-          target: 12 + Math.min(15, bonusNum * 3),
-          reward_xp: 30,
+          title: "Bonus Marathon",
+          description: "Answer 15 more Aspirant questions today.",
+          target: 15,
+          reward_xp: 35,
           metadata: { route: "practice", baseline: m.totalAttempts },
         },
         {
           task_code: "bonus_correct_answers",
-          title: `Bonus Streak #${bonusNum}`,
-          description: `Answer ${10 + Math.min(10, bonusNum * 2)} more Aspirant questions correctly.`,
-          target: 10 + Math.min(10, bonusNum * 2),
-          reward_xp: 35,
+          title: "Bonus Precision Streak",
+          description: "Answer 12 more Aspirant questions correctly.",
+          target: 12,
+          reward_xp: 40,
           metadata: { route: "practice", baseline: m.correctAttempts },
         },
       ]
     : [
         {
           task_code: "bonus_questions",
-          title: `Bonus Practice #${bonusNum}`,
-          description: `Answer ${12 + Math.min(12, bonusNum * 2)} more university questions today.`,
-          target: 12 + Math.min(12, bonusNum * 2),
-          reward_xp: 30,
+          title: "Bonus Departmental Drill",
+          description: "Answer 12 more university questions today.",
+          target: 12,
+          reward_xp: 35,
           metadata: { route: "university", baseline: m.totalAttempts },
         },
         {
           task_code: "bonus_note_blocks",
-          title: `Bonus Reading #${bonusNum}`,
-          description: `Read ${4 + Math.min(4, bonusNum)} more study note blocks today.`,
-          target: 4 + Math.min(4, bonusNum),
+          title: "Bonus Study Notes",
+          description: "Read 3 more study note blocks today.",
+          target: 3,
           reward_xp: 30,
           metadata: { route: "university", baseline: m.noteBlockCount },
         },
       ];
-  const spec = options[hashSeed(`${today}-${track}-${slotIndex}`) % options.length];
+  const spec = options[hashSeed(`${today}-${track}-bonus`) % options.length];
   return {
     id: `local-${today}-${track}-${slotIndex}`,
     slot_index: slotIndex,
@@ -305,7 +392,7 @@ export function evaluateLocalDailyTasks({ track = "aspirant", attempts = [], com
   const dayStore = allStore.date === today ? allStore : { date: today, tracks: {} };
   let tasks = Array.isArray(dayStore.tracks?.[normalizedTrack]) ? dayStore.tracks[normalizedTrack] : null;
   if (!tasks || !tasks.length) {
-    tasks = buildLocalCoreTasks(normalizedTrack, today);
+    tasks = buildLocalCoreTasks(normalizedTrack, today, attempts);
   }
   const metrics = localMetrics(normalizedTrack, today, attempts, completedTests);
   const newlyCompleted = [];
@@ -320,23 +407,27 @@ export function evaluateLocalDailyTasks({ track = "aspirant", attempts = [], com
       }
     }
   }
-  if (tasks.length && tasks.every(t => t.completed)) {
+  const hasBonus = tasks.some(t => t.is_bonus);
+  if (tasks.length && !hasBonus && tasks.every(t => t.completed)) {
     const nextSlot = Math.max(...tasks.map(t => t.slot_index)) + 1;
-    if (nextSlot < 50) tasks.push(createLocalBonusTask(normalizedTrack, today, nextSlot, metrics));
+    tasks.push(createLocalBonusTask(normalizedTrack, today, nextSlot, metrics));
   }
   dayStore.tracks = { ...(dayStore.tracks || {}), [normalizedTrack]: tasks };
   writeLocalJson(LOCAL_TASKS_KEY, dayStore);
 
   const coreTasks = tasks.filter(t => !t.is_bonus);
   const bonusTasks = tasks.filter(t => t.is_bonus);
-  const visibleTasks = [...coreTasks, ...(bonusTasks.length > 2 ? bonusTasks.slice(-2) : bonusTasks)];
+  const allCompleted = Boolean(tasks.length && bonusTasks.length && tasks.every(t => t.completed));
   return {
     date: today,
     track: normalizedTrack,
     core_total: coreTasks.length,
     core_completed: coreTasks.filter(t => t.completed).length,
+    bonus_total: bonusTasks.length,
+    bonus_completed: bonusTasks.filter(t => t.completed).length,
     total_completed: tasks.filter(t => t.completed).length,
-    tasks: visibleTasks,
+    all_completed: allCompleted,
+    tasks,
     newly_completed: newlyCompleted,
   };
 }
@@ -422,7 +513,20 @@ export function renderDailyTasksFloating({ tasksData, open = false, isUniversity
   const totalDone = Number(tasksData?.total_completed || 0);
   const activeBonus = tasks.some(t => t.is_bonus && !t.completed);
   const pendingCount = tasks.filter(t => !t.completed).length;
+  const allCompleted = Boolean(tasksData?.all_completed || (tasks.length && tasks.some(t => t.is_bonus) && pendingCount === 0));
   const trackLabel = isUniversity ? "University Quests" : "Aspirant Quests";
+
+  if (allCompleted) {
+    return `
+      <div id="daily-tasks-dock" class="daily-tasks-dock is-collapsed-done">
+        <button type="button" id="daily-tasks-fab" class="daily-tasks-fab is-done" data-open-profile-tasks="1" aria-label="All daily tasks complete. View summary in Profile">
+          <span class="daily-tasks-fab-icon" aria-hidden="true">✓</span>
+          <span class="daily-tasks-fab-label">Tasks Done</span>
+          <span class="daily-tasks-fab-pill">Summary →</span>
+        </button>
+      </div>
+    `;
+  }
 
   let pillStatus = "Loading…";
   if (!loading && coreTotal > 0) {
@@ -444,7 +548,7 @@ export function renderDailyTasksFloating({ tasksData, open = false, isUniversity
             </div>
             <button type="button" id="daily-tasks-close" class="daily-tasks-close" aria-label="Close daily tasks">✕</button>
           </header>
-          <p class="daily-tasks-sub">XP auto-claims into your level the moment you finish each task. Clear today’s set to unlock endless bonus quests.</p>
+          <p class="daily-tasks-sub">XP auto-claims into your level as you study. Finish today’s set to unlock 1 final bonus quest.</p>
           <div class="daily-tasks-summary">
             <span><strong>${coreDone}/${coreTotal}</strong> core tasks</span>
             <span><strong>${totalDone}</strong> claimed today</span>
@@ -467,5 +571,47 @@ export function renderDailyTasksFloating({ tasksData, open = false, isUniversity
         <span class="daily-tasks-fab-pill">${escapeHtml(pillStatus)}</span>
       </button>
     </div>
+  `;
+}
+
+export function renderProfileDailyTasksSummary({ tasksData, isUniversity = false, loading = false }) {
+  const tasks = Array.isArray(tasksData?.tasks) ? tasksData.tasks : [];
+  const coreTotal = Number(tasksData?.core_total || 0);
+  const coreDone = Number(tasksData?.core_completed || 0);
+  const bonusDone = Number(tasksData?.bonus_completed || 0);
+  const totalDone = Number(tasksData?.total_completed || 0);
+  const allCompleted = Boolean(tasksData?.all_completed || (tasks.length && tasks.some(t => t.is_bonus) && tasks.every(t => t.completed)));
+  const xpEarnedToday = tasks.filter(t => t.completed).reduce((sum, t) => sum + (Number(t.reward_xp) || 0), 0);
+  const trackLabel = isUniversity ? "University Daily Tasks" : "Aspirant Daily Tasks";
+
+  return `
+    <section id="profile-daily-tasks-summary" class="profile-design-panel profile-daily-tasks-panel" aria-labelledby="profile-daily-tasks-heading">
+      <div class="profile-design-section-heading">
+        <div>
+          <h2 id="profile-daily-tasks-heading">Today’s Daily Tasks</h2>
+          <p>${escapeHtml(trackLabel)} · 1–6 tasks daily plus 1 bonus quest.</p>
+        </div>
+        <span class="profile-tasks-status-pill${allCompleted ? " is-complete" : ""}">
+          ${loading && !tasks.length
+            ? "Loading…"
+            : allCompleted
+              ? "All done ✓"
+              : `${coreDone}/${coreTotal} core${bonusDone ? " + Bonus ✓" : ""}`
+          }
+        </span>
+      </div>
+      <div class="profile-daily-tasks-meta">
+        <span><strong>${totalDone}</strong> task${totalDone === 1 ? "" : "s"} completed today</span>
+        <span><strong>+${xpEarnedToday} XP</strong> auto-claimed to your level</span>
+      </div>
+      <div class="profile-daily-tasks-grid">
+        ${loading && !tasks.length
+          ? '<p class="daily-tasks-empty">Preparing today’s task summary…</p>'
+          : tasks.length
+            ? tasks.map(renderTaskCard).join("")
+            : '<p class="daily-tasks-empty">Your daily tasks will appear here as soon as you start studying today.</p>'
+        }
+      </div>
+    </section>
   `;
 }

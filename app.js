@@ -9,7 +9,7 @@ import { challengeAnalysisPanel, challengeHubPage, challengeComposerPage, challe
 import { cancelPostPracticeFeedback, closeStudentDialogs, eligibleForUniversityOffer, maybeShowUniversityIntroduction, openStudentDialog, schedulePostPracticeFeedback, showFeedbackPanel } from "./student-engagement.js";
 import { landingNavigation, landingPage } from "./landing-page.js";
 import { bindPolicyTriggers, policyConsentMarkup } from "./legal-policies.js";
-import { evaluateLocalDailyTasks, recordLocalStudyEvent, renderDailyTasksFloating, shouldAutoPeekDailyTasks } from "./daily-tasks-ui.js";
+import { evaluateLocalDailyTasks, recordLocalStudyEvent, renderDailyTasksFloating, renderProfileDailyTasksSummary, shouldAutoPeekDailyTasks } from "./daily-tasks-ui.js";
 const SUBJECTS = [
   { id: "agricultural-science", name: "Agricultural Science", description: "Crop production, soil science, animal husbandry, agricultural economics and extension" },
   { id: "biology", name: "Biology", description: "JAMB cell biology, physiology, ecology, genetics and evolution" },
@@ -210,7 +210,7 @@ function syncXpIndicators() {
 }
 
 function dailyTasksHidden() {
-  return (!authToken && !localDemoMode) || !currentUser || !profile || route === "session" || route === "email-verification" || route === "change-email";
+  return (!authToken && !localDemoMode) || !currentUser || !profile || ["session", "email-verification", "change-email", "profile"].includes(route);
 }
 
 function handleDailyTaskNavigation(button) {
@@ -244,10 +244,26 @@ function handleDailyTaskNavigation(button) {
   render();
 }
 
+function bindProfileDailyTasksSection() {
+  document.querySelectorAll("#profile-daily-tasks-summary .daily-task-go").forEach(btn => {
+    btn.addEventListener("click", () => handleDailyTaskNavigation(btn));
+  });
+}
+
 function bindDailyTasksDock() {
   const mount = document.querySelector("#daily-tasks-mount");
   if (!mount) return;
-  mount.querySelector("#daily-tasks-fab")?.addEventListener("click", () => {
+  const fab = mount.querySelector("#daily-tasks-fab");
+  fab?.addEventListener("click", () => {
+    if (fab.dataset.openProfileTasks === "1") {
+      dailyTasksDrawerOpen = false;
+      route = "profile";
+      render();
+      requestAnimationFrame(() => {
+        document.querySelector("#profile-daily-tasks-summary")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      return;
+    }
     dailyTasksDrawerOpen = !dailyTasksDrawerOpen;
     updateDailyTasksDock();
     if (dailyTasksDrawerOpen && (!dailyTasksData || dailyTasksLoadedMode !== getActiveMode())) {
@@ -265,15 +281,25 @@ function bindDailyTasksDock() {
 
 function updateDailyTasksDock() {
   const mount = document.querySelector("#daily-tasks-mount");
-  if (!mount) return;
-  mount.innerHTML = renderDailyTasksFloating({
-    tasksData: dailyTasksData,
-    open: dailyTasksDrawerOpen,
-    isUniversity: getActiveMode() === "university",
-    hidden: dailyTasksHidden(),
-    loading: dailyTasksLoading,
-  });
-  bindDailyTasksDock();
+  if (mount) {
+    mount.innerHTML = renderDailyTasksFloating({
+      tasksData: dailyTasksData,
+      open: dailyTasksDrawerOpen,
+      isUniversity: getActiveMode() === "university",
+      hidden: dailyTasksHidden(),
+      loading: dailyTasksLoading,
+    });
+    bindDailyTasksDock();
+  }
+  const profileSection = document.querySelector("#profile-daily-tasks-summary");
+  if (profileSection && route === "profile") {
+    profileSection.outerHTML = renderProfileDailyTasksSummary({
+      tasksData: dailyTasksData,
+      isUniversity: getActiveMode() === "university",
+      loading: dailyTasksLoading,
+    });
+    bindProfileDailyTasksSection();
+  }
 }
 
 function handleDailyTaskUpdates(payload) {
@@ -288,12 +314,16 @@ function handleDailyTaskUpdates(payload) {
     }
   }
   if (!payload.track || payload.track === activeTrack) {
+    if (payload.all_completed) dailyTasksDrawerOpen = false;
     dailyTasksData = payload;
     dailyTasksLoadedMode = activeTrack;
     updateDailyTasksDock();
   }
   for (const item of payload.newly_completed || []) {
     showToast(`✓ Daily task complete: ${item.title} (+${item.reward_xp} XP)`);
+  }
+  if (payload.all_completed && (payload.newly_completed || []).length) {
+    showToast("All daily tasks finished! View your summary anytime on your Profile page.");
   }
 }
 
@@ -375,6 +405,7 @@ async function recordStudyTaskActivity(kind, itemKey) {
       syncXpIndicators();
     }
     if (response.daily_tasks) handleDailyTaskUpdates(response.daily_tasks);
+    if (response.badges_earned?.length) handleEarnedBadges(response.badges_earned);
   } catch {
     reportedStudyBlocksToday.delete(dedupeKey);
   }
@@ -2202,6 +2233,7 @@ async function finalizeSelectedAnswers(timedOut = false) {
         await put("profile", profile);
       }
       if (result.daily_tasks) handleDailyTaskUpdates(result.daily_tasks);
+      if (result.badges_earned?.length) handleEarnedBadges(result.badges_earned);
     } catch (error) {
       if (activeSession !== session || authToken !== token) { hideLoadingOverlay(); return; }
       for (const index of selected) session.answers[index].submitting = false;
@@ -3235,6 +3267,8 @@ function renderProfile(filter = "") {
         <div class='profile-level-foot'><span>${xp.levelProgress} / 250 XP toward your next level</span><span>Keep practising to move up</span></div>
       </section>
 
+      ${renderProfileDailyTasksSummary({ tasksData: dailyTasksData, isUniversity: activeMode === "university", loading: dailyTasksLoading })}
+
       <section class='profile-design-panel profile-academic-panel'>
         <div class='profile-design-section-heading'><div><h2>Academic Profile</h2><p>These details help tailor your study space.</p></div><span class='profile-portal-badge'>${activePortalTitle}</span></div>
         <div class='profile-academic-fields'>${academicFieldsHtml}</div>
@@ -3286,7 +3320,7 @@ function renderProfile(filter = "") {
     </section>
   `;
   app.innerHTML = shell(content);
-  bindShell(); bindProfile();
+  bindShell(); bindProfile(); bindProfileDailyTasksSection();
   document.querySelector("#profile-avatar-trigger")?.addEventListener("click", () => {
     openAvatarPickerModal(() => renderProfile(filter));
   });
@@ -3303,6 +3337,8 @@ function renderProfile(filter = "") {
   }));
   document.querySelectorAll("[data-portal-switch]").forEach(button => button.addEventListener("click", () => handleModeSwitch(button.dataset.portalSwitch)));
   if (!achievementsData) loadAchievements(filter);
+  const currentTrack = getActiveMode() === "university" ? "university" : "aspirant";
+  if (!dailyTasksData || dailyTasksLoadedMode !== currentTrack) loadDailyTasks({ autoPeek: false, force: true });
 }
 
 function localDateTimeValue(date) {

@@ -6,7 +6,7 @@ from django.db import transaction
 from django.db.models import Count, Q
 from django.utils import timezone
 
-from .models import ActivityEvent, Attempt, DailyTask, PracticeSession, Subject
+from .models import ActivityEvent, Attempt, DailyTask, PracticeSession, Subject, UserStats
 
 
 def _lagos_day_bounds(today=None):
@@ -14,6 +14,25 @@ def _lagos_day_bounds(today=None):
     day_start = timezone.make_aware(datetime.combine(today, time.min))
     day_end = day_start + timedelta(days=1)
     return today, day_start, day_end
+
+
+def _select_daily_core_count(user, track, rng, today):
+    """Shuffle daily core task count (1-6) weighted by study intensity and accuracy."""
+    cutoff = timezone.make_aware(datetime.combine(today - timedelta(days=7), time.min))
+    recent = user.attempts.filter(answered_at__gte=cutoff, question__topic__subject__track=track)
+    recent_total = recent.count()
+    recent_correct = recent.filter(is_correct=True).count() if recent_total else 0
+    acc = (recent_correct / recent_total) if recent_total >= 10 else None
+    stats = UserStats.objects.filter(user=user).first()
+    streak = stats.live_current_streak if stats else 0
+
+    if recent_total >= 80 or streak >= 5 or (acc is not None and acc >= 0.78 and recent_total >= 30):
+        weights = [5, 10, 20, 25, 22, 18]
+    elif recent_total >= 15 or streak >= 2:
+        weights = [10, 18, 26, 24, 14, 8]
+    else:
+        weights = [22, 30, 24, 14, 6, 4]
+    return rng.choices([1, 2, 3, 4, 5, 6], weights=weights, k=1)[0]
 
 
 def _pick_aspirant_subject(user, rng, exclude_slugs=None):
@@ -110,6 +129,14 @@ def _build_aspirant_core_specs(user, rng, count):
         },
     ])
     if subj2 and subj2 != subj1:
+        pool.append({
+            "task_code": "asp_secondary_subject",
+            "title": f"{subj2.name} Drill",
+            "description": f"Answer {max(10, q_target - 3)} questions in {subj2.name} today.",
+            "target_value": max(10, q_target - 3),
+            "reward_xp": 25 + xp_scale,
+            "metadata": {"route": "practice", "subject": subj2.slug, "subject_name": subj2.name},
+        })
         pool.append({
             "task_code": "asp_multi_subject",
             "title": "Balanced Study",
@@ -265,7 +292,7 @@ def _compute_task_progress(task, metrics):
     meta = task.metadata or {}
     baseline = int(meta.get("baseline") or 0)
 
-    if code == "asp_subject_questions":
+    if code in {"asp_subject_questions", "asp_secondary_subject"}:
         slug = meta.get("subject", "")
         return min(task.target_value, metrics["subject_counts"].get(slug, 0))
 
@@ -402,8 +429,8 @@ def ensure_daily_tasks(user, track, today=None):
         return
     seed = hashlib.sha256(f"seomtorch-tasks-{today.isoformat()}-{user.public_id}-{track}".encode()).hexdigest()
     rng = random.Random(seed)
-    # Vary daily core task count naturally: 1, 2, or 3 substantial tasks
-    core_count = rng.choices([1, 2, 3], weights=[20, 40, 40], k=1)[0]
+    # Shuffle between 1 and 6 core tasks weighted by recent study intensity & accuracy
+    core_count = _select_daily_core_count(user, track, rng, today)
     specs = _build_aspirant_core_specs(user, rng, core_count) if track == DailyTask.Track.ASPIRANT else _build_university_core_specs(user, rng, core_count)
     DailyTask.objects.bulk_create([
         DailyTask(
@@ -488,24 +515,26 @@ def evaluate_daily_tasks(user, track=None):
             metadata={"task_id": str(task.id), "task_code": task.task_code, "track": track, "reward_xp": task.reward_xp},
         )
 
-    # Endless progression: once all tasks in the current set are complete, spawn a bonus task
-    if tasks and all(t.completed_at for t in tasks):
+    # Spawn at most 1 bonus task per day once all core tasks are complete
+    has_bonus = any(t.is_bonus for t in tasks)
+    if tasks and not has_bonus and all(t.completed_at for t in tasks):
         next_slot = max(t.slot_index for t in tasks) + 1
-        if next_slot < 50:  # Safety ceiling per day
-            bonus = _create_bonus_task(user, today, track, next_slot, metrics)
-            tasks.append(bonus)
+        bonus = _create_bonus_task(user, today, track, next_slot, metrics)
+        tasks.append(bonus)
 
     core_tasks = [t for t in tasks if not t.is_bonus]
-    # Keep visible list focused: all core tasks + latest active/just-completed bonus task(s)
     bonus_tasks = [t for t in tasks if t.is_bonus]
-    visible_tasks = core_tasks + (bonus_tasks[-2:] if len(bonus_tasks) > 2 else bonus_tasks)
+    all_completed = bool(tasks) and bool(bonus_tasks) and all(t.completed_at for t in tasks)
 
     return {
         "date": today.isoformat(),
         "track": track,
         "core_total": len(core_tasks),
         "core_completed": sum(1 for t in core_tasks if t.completed_at),
+        "bonus_total": len(bonus_tasks),
+        "bonus_completed": sum(1 for t in bonus_tasks if t.completed_at),
         "total_completed": sum(1 for t in tasks if t.completed_at),
-        "tasks": [serialize_daily_task(t) for t in visible_tasks],
+        "all_completed": all_completed,
+        "tasks": [serialize_daily_task(t) for t in tasks],
         "newly_completed": [serialize_daily_task(t) for t in newly_completed],
     }

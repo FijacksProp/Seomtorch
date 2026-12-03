@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { evaluateLocalDailyTasks, markDailyTasksSeen, recordLocalStudyEvent, renderDailyTasksFloating, shouldAutoPeekDailyTasks } from "../daily-tasks-ui.js";
+import { evaluateLocalDailyTasks, markDailyTasksSeen, recordLocalStudyEvent, renderDailyTasksFloating, renderProfileDailyTasksSummary, shouldAutoPeekDailyTasks } from "../daily-tasks-ui.js";
 
 const store = {};
 globalThis.localStorage = {
@@ -62,14 +62,32 @@ assert.ok(openHtml.includes("Practise Physics"));
 const hiddenHtml = renderDailyTasksFloating({ tasksData: samplePayload, open: true, isUniversity: false, hidden: true });
 assert.equal(hiddenHtml, "");
 
+const doneFloating = renderDailyTasksFloating({
+  tasksData: { ...samplePayload, all_completed: true, bonus_total: 1, bonus_completed: 1 },
+  open: true,
+  isUniversity: false,
+  hidden: false,
+});
+assert.ok(doneFloating.includes("is-collapsed-done"));
+assert.ok(doneFloating.includes("Tasks Done"));
+assert.ok(!doneFloating.includes("daily-tasks-drawer"));
+
+const profileSummary = renderProfileDailyTasksSummary({
+  tasksData: { ...samplePayload, all_completed: true, bonus_total: 1, bonus_completed: 1 },
+  isUniversity: false,
+  loading: false,
+});
+assert.ok(profileSummary.includes("profile-daily-tasks-summary"));
+assert.ok(profileSummary.includes("All done"));
+
 const aspLocal = evaluateLocalDailyTasks({ track: "aspirant", attempts: [], completedTests: [] });
 assert.equal(aspLocal.track, "aspirant");
-assert.ok(aspLocal.core_total >= 1 && aspLocal.core_total <= 3);
+assert.ok(aspLocal.core_total >= 1 && aspLocal.core_total <= 6);
 
 assert.equal(recordLocalStudyEvent("note_block_read", "ANA201:block-1"), true);
 assert.equal(recordLocalStudyEvent("note_block_read", "ANA201:block-1"), false);
 const uniLocal = evaluateLocalDailyTasks({ track: "university", attempts: [], completedTests: [] });
 assert.equal(uniLocal.track, "university");
-assert.ok(uniLocal.core_total >= 1 && uniLocal.core_total <= 3);
+assert.ok(uniLocal.core_total >= 1 && uniLocal.core_total <= 6);
 
 console.log("daily-tasks-ui.test.mjs passed");

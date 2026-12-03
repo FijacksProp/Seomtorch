@@ -337,8 +337,9 @@ class SubmitAttemptView(APIView):
             session.save(update_fields=("correct_answers",))
         ActivityEvent.objects.create(user=request.user, event_type=ActivityEvent.Type.ANSWERED, metadata={"question_id": question.external_id, "subject": question.topic.subject.slug, "correct": correct, "xp": attempt.xp_earned})
         daily_tasks = evaluate_daily_tasks(request.user, track=question.topic.subject.track)
+        earned = evaluate_badges(request.user) if daily_tasks.get("newly_completed") else []
         payload = self._response(attempt)
-        payload["badges_earned"] = []
+        payload["badges_earned"] = [{"code": item.badge.code, "name": item.badge.name, "description": item.badge.description, "tier": item.badge.tier} for item in earned]
         payload["daily_tasks"] = daily_tasks
         return Response(payload, status=status.HTTP_201_CREATED)
 
@@ -531,9 +532,11 @@ class BulkSubmitAttemptsView(APIView):
             else _session_track(session)
         )
         daily_tasks = evaluate_daily_tasks(request.user, track=bulk_track)
+        earned = evaluate_badges(request.user) if daily_tasks.get("newly_completed") else []
+        badges_payload = [{"code": item.badge.code, "name": item.badge.name, "description": item.badge.description, "tier": item.badge.tier} for item in earned]
         if challenge:
-            return Response({"results": results, "accepted": True, "badges_earned": [], "daily_tasks": daily_tasks})
-        return Response({"results": results, "stats": stats_payload(request.user, include_tests=False), "badges_earned": [], "daily_tasks": daily_tasks})
+            return Response({"results": results, "accepted": True, "badges_earned": badges_payload, "daily_tasks": daily_tasks})
+        return Response({"results": results, "stats": stats_payload(request.user, include_tests=False), "badges_earned": badges_payload, "daily_tasks": daily_tasks})
 
 class CompleteSessionView(APIView):
     @transaction.atomic
@@ -758,8 +761,10 @@ class DailyTaskEventView(APIView):
                 metadata={"kind": kind, "item_key": item_key},
             )
         daily_tasks = evaluate_daily_tasks(request.user, track=track)
+        earned = evaluate_badges(request.user) if daily_tasks.get("newly_completed") else []
         return Response({
             "recorded": not already_logged,
             "daily_tasks": daily_tasks,
             "stats": stats_payload(request.user, include_tests=False),
+            "badges_earned": [{"code": item.badge.code, "name": item.badge.name, "description": item.badge.description, "tier": item.badge.tier} for item in earned],
         })

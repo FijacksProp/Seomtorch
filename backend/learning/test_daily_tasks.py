@@ -5,6 +5,7 @@ from django.utils import timezone
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APITestCase
 
+from .badges import BADGE_CATALOG, evaluate_badges
 from .daily_tasks import evaluate_daily_tasks
 from .models import ActivityEvent, Attempt, DailyTask, PracticeSession, Question, Subject, Topic, UserStats
 
@@ -65,18 +66,19 @@ class DailyTasksApiTests(APITestCase):
     def setUp(self):
         self.client.credentials(HTTP_AUTHORIZATION=f"Token {self.token.key}")
 
-    def test_tracks_are_separate_and_deterministic_between_1_and_3(self):
+    def test_tracks_are_separate_and_deterministic_between_1_and_6(self):
+        self.assertEqual(len(BADGE_CATALOG), 50)
         asp = self.client.get("/api/daily-tasks/?track=aspirant")
         self.assertEqual(asp.status_code, 200)
         self.assertEqual(asp.data["track"], "aspirant")
         self.assertGreaterEqual(asp.data["core_total"], 1)
-        self.assertLessEqual(asp.data["core_total"], 3)
+        self.assertLessEqual(asp.data["core_total"], 6)
 
         uni = self.client.get("/api/daily-tasks/?track=university")
         self.assertEqual(uni.status_code, 200)
         self.assertEqual(uni.data["track"], "university")
         self.assertGreaterEqual(uni.data["core_total"], 1)
-        self.assertLessEqual(uni.data["core_total"], 3)
+        self.assertLessEqual(uni.data["core_total"], 6)
 
         # Calling again on the same day preserves exact core tasks rather than regenerating
         asp_again = self.client.get("/api/daily-tasks/?track=aspirant")
@@ -179,10 +181,30 @@ class DailyTasksApiTests(APITestCase):
         # 2 correct answers = 10 answer XP + 40 auto-claimed task XP = 50 XP
         self.assertEqual(len(resp.data["daily_tasks"]["newly_completed"]), 1)
         self.assertEqual(resp.data["stats"]["xp"], 50)
-        self.assertTrue(any(t["is_bonus"] for t in resp.data["daily_tasks"]["tasks"]))
+        self.assertEqual(resp.data["daily_tasks"]["bonus_total"], 1)
+        self.assertFalse(resp.data["daily_tasks"]["all_completed"])
+        self.assertIn("quest-starter", [b["code"] for b in resp.data["badges_earned"]])
         self.assertTrue(
             ActivityEvent.objects.filter(
                 user=self.user,
                 event_type=ActivityEvent.Type.DAILY_TASK_COMPLETED,
             ).exists()
         )
+
+        # Completing the single bonus task marks all_completed=True and spawns no extra bonus task
+        bonus_obj = DailyTask.objects.get(user=self.user, study_date=today, track=DailyTask.Track.ASPIRANT, is_bonus=True)
+        bonus_obj.task_code = "bonus_correct_answers"
+        bonus_obj.target_value = 1
+        bonus_obj.metadata = {"route": "practice", "baseline": 2}
+        bonus_obj.save(update_fields=("task_code", "target_value", "metadata"))
+        bonus_resp = self.client.post("/api/attempts/", {
+            "question_id": self.asp_questions[2].external_id,
+            "selected_index": 0,
+            "client_id": str(uuid.uuid4()),
+            "session_id": str(session.id),
+        }, format="json")
+        self.assertEqual(bonus_resp.status_code, 201)
+        self.assertEqual(bonus_resp.data["daily_tasks"]["bonus_total"], 1)
+        self.assertEqual(bonus_resp.data["daily_tasks"]["bonus_completed"], 1)
+        self.assertTrue(bonus_resp.data["daily_tasks"]["all_completed"])
+        self.assertIn("full-sweep-day", [b["code"] for b in bonus_resp.data["badges_earned"]])

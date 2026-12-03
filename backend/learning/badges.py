@@ -45,6 +45,17 @@ BADGE_CATALOG = [
     {"code": "review-routine", "name": "Review Routine", "description": "Complete five saved-question review sessions.", "category": "Learning habits", "tier": "silver", "target": 5},
     {"code": "bookmark-shelf", "name": "Bookmark Shelf", "description": "Save twenty-five questions for another look.", "category": "Learning habits", "tier": "bronze", "target": 25},
     {"code": "challenge-host", "name": "Bring the Group", "description": "Create five friend challenges.", "category": "Challenges", "tier": "silver", "target": 5},
+    {"code": "quest-starter", "name": "First Quest Complete", "description": "Complete your first daily study task.", "category": "Daily quests", "tier": "field", "target": 1},
+    {"code": "quest-regular", "name": "Quest Regular", "description": "Complete ten daily study tasks.", "category": "Daily quests", "tier": "bronze", "target": 10},
+    {"code": "quest-veteran", "name": "Quest Veteran", "description": "Complete thirty daily study tasks.", "category": "Daily quests", "tier": "silver", "target": 30},
+    {"code": "quest-legend", "name": "Quest Legend", "description": "Complete seventy-five daily study tasks.", "category": "Daily quests", "tier": "gold", "target": 75},
+    {"code": "bonus-hunter", "name": "Extra Mile", "description": "Complete your daily bonus quest three times.", "category": "Daily quests", "tier": "silver", "target": 3},
+    {"code": "full-sweep-day", "name": "Full Daily Sweep", "description": "Finish every core task plus the bonus quest in a single day.", "category": "Daily quests", "tier": "gold", "target": 1},
+    {"code": "five-thousand-answers", "name": "Five Thousand Club", "description": "Record 5,000 answers across your practice.", "category": "Answer milestones", "tier": "gold", "target": 5000},
+    {"code": "precision-fifty", "name": "Sharp Shooter", "description": "Score at least 80% in twenty-five substantial sessions.", "category": "Performance", "tier": "gold", "target": 25},
+    {"code": "hundred-day-flame", "name": "Centurion Flame", "description": "Keep a study streak going for one hundred days.", "category": "Consistency", "tier": "gold", "target": 100},
+    {"code": "topic-finisher", "name": "Wide Curriculum", "description": "Answer questions in ten different subjects.", "category": "Subject study", "tier": "gold", "target": 10},
+    {"code": "study-circle-five", "name": "Study Circle", "description": "Follow five fellow learners in your study network.", "category": "Community", "tier": "bronze", "target": 5},
 ]
 
 
@@ -89,6 +100,10 @@ def badge_progress(user):
         finishers = list(participation.challenge.participants.filter(status=ChallengeParticipant.Status.COMPLETED).order_by("-correct_answers", "duration_seconds", "completed_at"))
         if len(finishers) >= 2 and finishers[0].user_id == user.id:
             wins += 1
+    completed_tasks = user.daily_tasks.filter(completed_at__isnull=False)
+    completed_tasks_count = completed_tasks.count()
+    completed_bonus_count = completed_tasks.filter(is_bonus=True).count()
+    following_count = user.following_set.count()
     return {
         "first-step": completed.count(), "ten-down": total_attempts, "century-scholar": total_attempts,
         "question-veteran": total_attempts, "five-papers": completed.count(), "test-regular": completed.count(),
@@ -112,6 +127,17 @@ def badge_progress(user):
         "review-routine": completed.filter(mode=PracticeSession.Mode.SAVED).count(),
         "bookmark-shelf": user.bookmarks.count(),
         "challenge-host": user.created_challenges.count(),
+        "quest-starter": completed_tasks_count,
+        "quest-regular": completed_tasks_count,
+        "quest-veteran": completed_tasks_count,
+        "quest-legend": completed_tasks_count,
+        "bonus-hunter": completed_bonus_count,
+        "full-sweep-day": int(completed_bonus_count >= 1),
+        "five-thousand-answers": total_attempts,
+        "precision-fifty": strong_count,
+        "hundred-day-flame": stats.best_streak,
+        "topic-finisher": subject_count,
+        "study-circle-five": following_count,
     }
 
 
